@@ -1,11 +1,13 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>&#26092;&#24230;&#20869;&#36152;&#25490;&#20135;&#20248;&#21270;</title>
-    <link rel="stylesheet" href="/styles.css" />
-  </head>
+    <link rel="stylesheet" href="/styles.css?v=20260923-execution-split" />
+  <link rel="stylesheet" href="/production_resource_check.css?v=20260920-resource-check">
+  <link rel="stylesheet" href="/customer_demand_sticky.css?v=20260921-sticky-five-columns-contained">
+</head>
   <body>
     <header class="topbar">
       <div>
@@ -28,35 +30,42 @@
 
     <main>
       <nav class="tabs" aria-label="&#25490;&#20135;&#27169;&#22359;">
-        <button class="active" data-tab="conditions">&#25490;&#20135;&#26465;&#20214;</button>
-        <button data-tab="initialPlan">&#21021;&#22987;&#25490;&#20135;&#26041;&#26696;</button>
-        <button data-tab="adjustedPlan">&#35843;&#25972;&#25490;&#20135;&#26041;&#26696;</button>
+        <div class="sidebar-head">
+          <span class="sidebar-title">&#25490;&#20135;&#24037;&#20316;&#21488;</span>
+          <button id="toggleSidebar" class="sidebar-toggle" type="button" title="&#25910;&#36215;&#23548;&#33322;" aria-label="&#25910;&#36215;&#23548;&#33322;" aria-expanded="true">&#8249;</button>
+        </div>
+        <button class="active" data-tab="conditions" title="&#25490;&#20135;&#20934;&#22791;" aria-label="&#25490;&#20135;&#20934;&#22791;"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M2 14h4"/><path d="M10 8h4"/><path d="M18 16h4"/></svg><span class="nav-label">&#25490;&#20135;&#20934;&#22791;</span></button>
+        <button data-tab="initialPlan" title="&#26368;&#20248;&#26041;&#26696;" aria-label="&#26368;&#20248;&#26041;&#26696;"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m7 16 4-5 4 3 5-7"/></svg><span class="nav-label">&#26368;&#20248;&#26041;&#26696;</span></button>
+        <button data-tab="productionPlan" title="&#20135;&#38656;&#24179;&#34913;" aria-label="&#20135;&#38656;&#24179;&#34913;"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m16 16 3-8 3 8a5 5 0 0 1-6 0"/><path d="m2 16 3-8 3 8a5 5 0 0 1-6 0"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h18"/></svg><span class="nav-label">&#20135;&#38656;&#24179;&#34913;</span></button>
+        <button data-tab="adjustedPlan" title="&#25191;&#34892;&#26041;&#26696;" aria-label="&#25191;&#34892;&#26041;&#26696;"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span class="nav-label">&#25191;&#34892;&#26041;&#26696;</span></button>
       </nav>
 
       <section id="conditions" class="tab-panel active">
-        <div class="module-block">
-          <h2>&#36164;&#28304;&#19982;&#26085;&#21382;</h2>
-          <div class="grid">
+        <div class="module-block condition-status-block">
+          <h2>&#26412;&#26092;&#25968;&#25454;&#27010;&#35272;</h2>
+          <div id="conditionEntryStatus" class="condition-entry-status"></div>
+        </div>
+
+        <div class="module-block condition-group" data-condition-group>
+          <div class="condition-group-head">
+            <button class="condition-group-toggle" data-toggle-condition-group type="button">&#26092;&#24230;&#25968;&#25454;</button>
+            <div class="condition-group-actions"><span class="condition-group-note">&#27599;&#26092;&#26356;&#26032;</span></div>
+          </div>
+          <div class="condition-group-body grid">
             <div class="panel">
               <div class="panel-head">
                 <button class="panel-toggle" data-toggle-panel type="button">&#26092;&#24230;&#36164;&#28304;</button>
-                <div class="panel-actions"><button data-clear="resources" type="button">&#28165;&#38500;</button><button data-add="resources" type="button">&#26032;&#22686;</button></div>
+                <div class="panel-actions"><button data-import="resources" type="button">&#23548;&#20837;Excel</button><button data-clear="resources" type="button">&#28165;&#38500;</button><button data-add="resources" type="button">&#26032;&#22686;</button></div>
               </div>
-              <div class="panel-body"><div id="resources"></div></div>
+              <div class="panel-body"><p class="help-text">&#21482;&#38656;&#22635;&#20889;&#24635;&#36164;&#28304;&#65307;&#22806;&#36152;&#12289;HRB500E&#20445;&#20379;&#12289;600&#20806;&#24085;&#20445;&#20379;&#30001;&#19979;&#26041;&#26126;&#32454;&#33258;&#21160;&#27719;&#24635;&#12290;</p><div id="resources"></div></div>
             </div>
             <div class="panel">
               <div class="panel-head">
                 <button class="panel-toggle" data-toggle-panel type="button">&#29983;&#20135;&#26085;&#21382;</button>
-                <div class="panel-actions"><button data-clear="calendar" type="button">&#28165;&#38500;</button><button data-add="calendar" type="button">&#26032;&#22686;</button></div>
+                <div class="panel-actions"><button data-import="calendar" type="button">&#23548;&#20837;Excel</button><button data-clear="calendar" type="button">&#28165;&#38500;</button><button data-add="calendar" type="button">&#26032;&#22686;</button></div>
               </div>
               <div class="panel-body"><div id="calendar"></div></div>
             </div>
-          </div>
-        </div>
-
-        <div class="module-block">
-          <h2>&#22806;&#36152;&#19982;&#25928;&#29575;</h2>
-          <div class="grid">
             <div class="panel">
               <div class="panel-head">
                 <button class="panel-toggle" data-toggle-panel type="button">&#22806;&#36152;&#25490;&#20135;&#26126;&#32454;</button>
@@ -66,10 +75,10 @@
             </div>
             <div class="panel">
               <div class="panel-head">
-                <button class="panel-toggle" data-toggle-panel type="button">&#20135;&#21697;&#29983;&#20135;&#25928;&#29575;</button>
-                <div class="panel-actions"><button data-import="efficiency" type="button">&#23548;&#20837;Excel</button><button data-clear="efficiency" type="button">&#28165;&#38500;</button><button data-add="efficiency" type="button">&#26032;&#22686;</button></div>
+                <button class="panel-toggle" data-toggle-panel type="button">HRB500E&#21450;600&#20806;&#24085;&#38656;&#27714;</button>
+                <div class="panel-actions"><button data-import="demands" type="button">&#23548;&#20837;Excel</button><button data-clear="demands" type="button">&#28165;&#38500;</button><button data-add="demands" type="button">&#26032;&#22686;</button></div>
               </div>
-              <div class="panel-body"><div id="efficiency"></div></div>
+              <div class="panel-body"><div id="demands"></div></div>
             </div>
             <div class="panel">
               <div class="panel-head">
@@ -78,39 +87,66 @@
               </div>
               <div class="panel-body"><div id="cashflow"></div></div>
             </div>
-          </div>
-        </div>
-
-        <div class="module-block">
-          <h2>&#20445;&#20379;&#19982;&#32422;&#26463;</h2>
-          <div class="grid">
             <div class="panel">
               <div class="panel-head">
-                <button class="panel-toggle" data-toggle-panel type="button">HRB500E&#21450;600&#20806;&#24085;&#38656;&#27714;</button>
-                <div class="panel-actions"><button data-import="demands" type="button">&#23548;&#20837;Excel</button><button data-clear="demands" type="button">&#28165;&#38500;</button><button data-add="demands" type="button">&#26032;&#22686;</button></div>
+                <button class="panel-toggle" data-toggle-panel type="button">&#20195;&#21152;&#24037;&#35745;&#21010;</button>
+                <div class="panel-actions"><button data-import="production_processing" type="button">&#23548;&#20837;Excel</button><button data-clear="production_processing" type="button">&#28165;&#38500;</button><button data-add="production_processing" type="button">&#26032;&#22686;</button></div>
               </div>
-              <div class="panel-body"><div id="demands"></div></div>
+              <div class="panel-body"><p class="help-text">&#20844;&#24335;&#21015;&#20250;&#33258;&#21160;&#35745;&#31639;&#65306;&#20195;&#21152;&#24037;&#24635;&#37327;&#12289;&#20195;&#21152;&#24037;&#21512;&#35745;&#12290;</p><div id="productionProcessing"></div></div>
             </div>
             <div class="panel">
               <div class="panel-head">
-                <button class="panel-toggle" data-toggle-panel type="button">400&#20806;&#24085;&#29260;&#21495;&#27604;&#20363;&#65288;&#25353;&#35268;&#26684;&#29983;&#25928;&#65289;</button>
+                <button class="panel-toggle" data-toggle-panel type="button">&#24211;&#23384;&#26126;&#32454;</button>
+                <div class="panel-actions"><button data-import="production_inventory" type="button">&#23548;&#20837;Excel</button><button data-clear="production_inventory" type="button">&#28165;&#38500;</button><button data-add="production_inventory" type="button">&#26032;&#22686;</button></div>
+              </div>
+              <div class="panel-body"><p class="help-text">&#25353;&#35268;&#26684;&#12289;&#29260;&#21495;&#12289;&#38271;&#24230;(mm)&#33258;&#21160;&#27719;&#24635;&#24211;&#23384;&#65292;&#24182;&#21305;&#37197;&#21040;&#20135;&#38656;&#24179;&#34913;&#24037;&#20316;&#21488;&#30340;&#24211;&#23384;&#21015;&#12290;</p><div id="productionInventory"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="module-block condition-group collapsed" data-condition-group>
+          <div class="condition-group-head">
+            <button class="condition-group-toggle" data-toggle-condition-group type="button">&#22522;&#30784;&#36164;&#26009;</button>
+            <div class="condition-group-actions">
+              <span class="condition-group-note">&#38271;&#26399;&#26377;&#25928;&#65292;&#20445;&#23384;&#21518;&#33258;&#21160;&#24674;&#22797;</span>
+              <span id="baseConfigUpdated" class="config-updated">&#23578;&#26410;&#20445;&#23384;</span>
+              <button id="saveBaseConfig" type="button" class="save-config">&#20445;&#23384;&#22522;&#30784;&#36164;&#26009;</button>
+            </div>
+          </div>
+          <div class="condition-group-body grid">
+            <div class="panel">
+              <div class="panel-head">
+                <button class="panel-toggle" data-toggle-panel type="button">&#20135;&#32447;&#29983;&#20135;&#25928;&#29575;</button>
+                <div class="panel-actions"><button data-import="efficiency" type="button">&#23548;&#20837;Excel</button><button data-clear="efficiency" type="button">&#28165;&#38500;</button><button data-add="efficiency" type="button">&#26032;&#22686;</button></div>
+              </div>
+              <div class="panel-body"><div id="efficiency"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="module-block condition-group collapsed" data-condition-group>
+          <div class="condition-group-head">
+            <button class="condition-group-toggle" data-toggle-condition-group type="button">&#25490;&#20135;&#32422;&#26463;&#35268;&#21017;</button>
+            <div class="condition-group-actions">
+              <span class="condition-group-note">&#38271;&#26399;&#26377;&#25928;&#65292;&#20445;&#23384;&#21518;&#33258;&#21160;&#24674;&#22797;</span>
+              <span id="ruleConfigUpdated" class="config-updated">&#23578;&#26410;&#20445;&#23384;</span>
+              <button id="saveRuleConfig" type="button" class="save-config">&#20445;&#23384;&#25490;&#20135;&#32422;&#26463;&#35268;&#21017;</button>
+            </div>
+          </div>
+          <div class="condition-group-body grid">
+            <div class="panel">
+              <div class="panel-head">
+                <button class="panel-toggle" data-toggle-panel type="button">400&#20806;&#24085;&#29260;&#21495;&#32422;&#26463;</button>
                 <div class="panel-actions"><button data-clear="grade_ratios" type="button">&#28165;&#38500;</button><button data-add="grade_ratios" type="button">&#26032;&#22686;</button></div>
               </div>
               <div class="panel-body"><div id="gradeRatios"></div></div>
             </div>
             <div class="panel">
               <div class="panel-head">
-                <button class="panel-toggle" data-toggle-panel type="button">400&#20806;&#24085;&#35268;&#26684;&#27604;&#20363;</button>
+                <button class="panel-toggle" data-toggle-panel type="button">400&#20806;&#24085;&#35268;&#26684;&#32422;&#26463;</button>
                 <div class="panel-actions"><button data-import="ratios" type="button">&#23548;&#20837;Excel</button><button data-clear="ratios" type="button">&#28165;&#38500;</button><button data-add="ratios" type="button">&#26032;&#22686;</button></div>
               </div>
               <div class="panel-body"><div id="ratios"></div></div>
-            </div>
-            <div class="panel">
-              <div class="panel-head">
-                <button class="panel-toggle" data-toggle-panel type="button">400&#20806;&#24085;&#23458;&#25143;&#38656;&#27714;&#39044;&#25253;</button>
-                <div class="panel-actions"><button data-import="forecast" type="button">&#23548;&#20837;Excel</button><button data-clear="forecast" type="button">&#28165;&#38500;</button><button data-add="forecast" type="button">&#26032;&#22686;</button></div>
-              </div>
-              <div class="panel-body"><div id="forecast"></div></div>
             </div>
           </div>
         </div>
@@ -122,7 +158,7 @@
           <div class="panel">
             <div class="panel-head">
               <button class="panel-toggle" data-toggle-panel type="button">&#20869;&#36152;&#25490;&#20135;&#21021;&#22987;&#26041;&#26696;</button>
-              <div class="panel-actions"><button id="copyAdjustment" type="button">&#22797;&#21046;&#21040;&#35843;&#25972;&#26041;&#26696;</button><button id="exportPlan" type="button">&#23548;&#20986;Excel</button></div>
+              <div class="panel-actions"><button id="exportPlan" type="button">&#23548;&#20986;Excel</button></div>
             </div>
             <div class="panel-body"><div id="plan"></div></div>
           </div>
@@ -131,51 +167,90 @@
             <div class="panel-body"><div id="diagnostics"></div></div>
           </div>
           <div class="panel">
-            <div class="panel-head"><button class="panel-toggle" data-toggle-panel type="button">&#26041;&#26696;&#26657;&#39564;</button></div>
-            <div class="panel-body"><div id="checks"></div></div>
-          </div>
-          <div class="panel">
             <div class="panel-head">
               <button class="panel-toggle" data-toggle-panel type="button">&#29616;&#37329;&#27969;&#27719;&#24635;</button>
               <div class="panel-actions"><button id="exportCashflow" type="button">&#23548;&#20986;Excel</button></div>
             </div>
             <div class="panel-body"><div id="cashflowSummary"></div></div>
           </div>
-          <div class="panel">
-            <div class="panel-head"><button class="panel-toggle" data-toggle-panel type="button">400&#20806;&#24085;&#38656;&#27714;&#24314;&#35758;</button></div>
-            <div class="panel-body"><div id="suggestions"></div></div>
+          <div class="panel collapsed">
+            <div class="panel-head"><button class="panel-toggle" data-toggle-panel type="button">&#26041;&#26696;&#26657;&#39564;</button></div>
+            <div class="panel-body"><div id="checks"></div></div>
           </div>
         </div>
       </section>
 
       <section id="adjustedPlan" class="tab-panel">
-        <div class="adjustment-workbench">
+        <div class="adjustment-top-grid">
           <div class="panel adjustment-main">
             <div class="panel-head">
-              <button class="panel-toggle" data-toggle-panel type="button">&#35843;&#25972;&#25490;&#20135;&#26041;&#26696;</button>
+              <button class="panel-toggle" data-toggle-panel type="button">&#25191;&#34892;&#26041;&#26696;</button>
               <div class="panel-actions"><button id="exportAdjustment" type="button">&#23548;&#20986;Excel</button></div>
             </div>
-            <div class="panel-body"><div id="adjustmentPlan"></div></div>
+            <div class="panel-body">
+              <div id="adjustmentInsight" class="adjustment-insight-bar"></div>
+              <div id="adjustmentPlan"></div>
+            </div>
           </div>
-          <aside class="panel insight-panel">
-            <div class="panel-head"><button class="panel-toggle" data-toggle-panel type="button">&#24403;&#21069;&#38656;&#27714;&#23545;&#29031;</button></div>
-            <div class="panel-body"><div id="adjustmentInsight"></div></div>
+          <aside class="adjustment-side-stack">
+            <div class="panel validation-panel">
+              <div class="panel-head"><button class="panel-toggle" data-toggle-panel type="button">&#35843;&#25972;&#26041;&#26696;&#26816;&#39564;</button></div>
+              <div class="panel-body"><div id="adjustmentValidation"></div></div>
+            </div>
+            <div class="panel spec-ratio-panel">
+              <div class="panel-head"><button class="panel-toggle" data-toggle-panel type="button">&#35268;&#26684;&#21344;&#27604;&#21442;&#32771;</button></div>
+              <div class="panel-body"><div id="adjustmentSpecRatios" class="subtable"></div></div>
+            </div>
           </aside>
         </div>
-        <div class="grid result-grid">
-          <div class="panel">
-            <div class="panel-head"><button class="panel-toggle" data-toggle-panel type="button">&#23458;&#25143;&#38656;&#27714;&#23545;&#29031;&#27719;&#24635;</button></div>
-            <div class="panel-body"><div id="adjustmentDemandSummary"></div></div>
-          </div>
-          <div class="panel">
-            <div class="panel-head"><button class="panel-toggle" data-toggle-panel type="button">&#35268;&#26684;&#21344;&#27604;&#21442;&#32771;</button></div>
-            <div class="panel-body"><div id="adjustmentSpecRatios" class="subtable"></div></div>
+      </section>
+      <section id="productionPlan" class="tab-panel">
+        <div class="module-block production-plan-block">
+          <h2>&#20135;&#38656;&#24179;&#34913;</h2>
+          <div class="production-plan-grid">
+            <div class="panel production-plan-panel">
+              <div class="panel-head">
+                <button class="panel-toggle" data-toggle-panel type="button">&#23458;&#25143;&#38656;&#27714;&#26126;&#32454;</button>
+                <div class="panel-actions"><button data-import="production_customer_demand" type="button">&#23548;&#20837;Excel</button><button data-clear="production_customer_demand" type="button">&#28165;&#38500;</button><button data-add="production_customer_demand" type="button">&#26032;&#22686;</button></div>
+              </div>
+              <div class="panel-body"><p class="help-text">&#20844;&#24335;&#21015;&#20250;&#33258;&#21160;&#35745;&#31639;&#65306;&#23458;&#25143;&#39044;&#25253;&#24635;&#37327;&#12289;&#21512;&#35745;(&#21327;&#35758;&#23458;&#25143;)&#12289;&#38656;&#27714;&#24635;&#37327;&#12290;</p><div id="productionCustomerDemand"></div></div>
+            </div>
+            <div class="panel production-plan-panel">
+              <div class="panel-head">
+                <button class="panel-toggle" data-toggle-panel type="button">&#20135;&#38656;&#24179;&#34913;&#24037;&#20316;&#21488;</button>
+                <div class="panel-actions"><button id="redistributeFactoryDetail" type="button">&#25353;&#23458;&#25143;&#38656;&#27714;&#27604;&#20363;&#37325;&#26032;&#20998;&#37197;</button><button data-import="production_adjustment" type="button">&#23548;&#20837;Excel</button><button data-clear="production_adjustment" type="button">&#28165;&#38500;</button><button data-add="production_adjustment" type="button">&#26032;&#22686;</button></div>
+              </div>
+              <div class="panel-body"><p class="help-text">&#21378;&#37096;&#36711;&#21046;&#26126;&#32454;&#21021;&#22987;&#25353;&#23458;&#25143;&#38656;&#27714;&#38271;&#24230;&#27604;&#20363;&#20998;&#37197;&#65292;&#21487;&#25163;&#24037;&#20462;&#25913;&#65307;&#40736;&#26631;&#20572;&#30041;&#22312;&#20851;&#38190;&#25351;&#26631;&#19978;&#21487;&#26597;&#30475;&#20844;&#24335;&#12290;</p><div id="productionAdjustment"></div></div>
+            </div>
           </div>
         </div>
       </section>
+
     </main>
 
     <input id="excelImport" class="hidden" type="file" accept=".xlsx,.xlsm" />
-    <script src="/app.js?v=20260709-collapsible-dashboard"></script>
-  </body>
+  <script src="/app.js?v=20260923-execution-split-2"></script>
+  <script src="/dashboard_wan.js?v=20260920-cashflow-wan-integer"></script>
+  <script src="/production_resource_check.js?v=20260921-adjustment-actions-cleanup"></script>
+</body>
 </html>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
