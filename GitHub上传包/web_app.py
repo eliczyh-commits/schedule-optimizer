@@ -1,8 +1,9 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import os
 import sys
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
@@ -10,7 +11,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 BASE_DIR = Path(__file__).resolve().parent
 SEARCH_DIRS = [BASE_DIR, Path.cwd()]
-for local_libs in [candidate / name for candidate in SEARCH_DIRS for name in ("libs", ".python-libs2", ".python-libs")]:
+for local_libs in [candidate / "libs" for candidate in SEARCH_DIRS]:
     if local_libs.exists():
         sys.path.insert(0, str(local_libs))
 
@@ -22,10 +23,13 @@ except ImportError:  # pragma: no cover
 import schedule_model as model
 
 STATIC_DIR = BASE_DIR / "web"
+DEBUG_PAYLOAD_PATH = BASE_DIR / "tmp_last_solve_payload.json"
+DEBUG_RESULT_PATH = BASE_DIR / "tmp_last_solve_result.json"
+DEBUG_ERROR_PATH = BASE_DIR / "tmp_last_solve_error.json"
 
 EMPTY_DEFAULTS = {
     "resources": [{"period": "上旬", "total": "", "foreign": "", "domestic": "", "hrb500e": "", "six_hundred": "", "four_hundred": ""}],
-    "calendar": [{"period": "上旬", "line": "", "days": ""}],
+    "calendar": [{"period": "上旬", "line": "棒三", "days": ""}, {"period": "上旬", "line": "棒五A线", "days": ""}, {"period": "上旬", "line": "棒五B线", "days": ""}],
     "foreign": [],
     "efficiency": [],
     "cashflow": [],
@@ -33,6 +37,10 @@ EMPTY_DEFAULTS = {
     "ratios": [],
     "grade_ratios": [{"grade": "HRB400E", "lower": 60, "upper": 100}, {"grade": "HRB400", "lower": 30, "upper": 40}],
     "forecast": [],
+    "production_customer_demand": [],
+    "production_processing": [],
+    "production_inventory": [],
+    "production_adjustment": [],
     "message": "已打开空模板，请直接在网页中输入数据。",
 }
 
@@ -93,6 +101,24 @@ def row_value(row: dict, names: list[str]):
 
 
 
+def sheet_has_headers(ws, required_headers: list[str]) -> bool:
+    rows = list(ws.iter_rows(values_only=True))
+    for row in rows[:30]:
+        names = [model.norm_text(value) for value in row]
+        if all(header in names for header in required_headers):
+            return True
+    return False
+
+
+def workbook_has_headers(wb, preferred_sheets: list[str], required_headers: list[str]) -> bool:
+    candidates = []
+    for name in preferred_sheets:
+        if name in wb.sheetnames:
+            candidates.append(wb[name])
+    candidates.extend(ws for ws in wb.worksheets if ws not in candidates)
+    return any(sheet_has_headers(ws, required_headers) for ws in candidates)
+
+
 def find_rows_in_workbook(wb, preferred_sheets: list[str], required_headers: list[str]) -> list[dict]:
     candidates = []
     for name in preferred_sheets:
@@ -113,6 +139,174 @@ def zh(text: str) -> str:
         return text
 
 
+def cell_value(ws, row: int, col: int):
+    value = ws.cell(row=row, column=col).value
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    return value
+
+
+def nonzero_or_text(value):
+    if value in ("", None):
+        return ""
+    try:
+        number = float(value)
+        if abs(number) < 1e-9:
+            return ""
+    except (TypeError, ValueError):
+        pass
+    return value
+
+
+def round_half_up_integer(value):
+    if value in ("", None):
+        return ""
+    try:
+        return int(Decimal(str(value)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    except (InvalidOperation, ValueError, TypeError):
+        return value
+
+
+CUSTOMER_DEMAND_QUANTITY_FIELDS = {
+    "prior_shortage",
+    "suxichang",
+    "shanghai",
+    "nanjing",
+    "yangzhou",
+    "nantong",
+    "yangzhou_actual",
+    "yangzhou_forecast",
+    "nantong_actual",
+    "nantong_forecast",
+    "hangzhou_actual",
+    "hangzhou_forecast",
+    "ningbo_actual",
+    "ningbo_forecast",
+    "direct_actual",
+    "direct_forecast",
+}
+
+
+def normalized_length_mm(value):
+    if value in ("", None):
+        return None
+    try:
+        number = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return number * 1000 if 0 < number < 100 else number
+
+
+def is_unavailable_production_combination(grade, spec, length) -> bool:
+    try:
+        normalized_spec = float(str(spec).strip())
+    except (TypeError, ValueError):
+        return False
+    return (
+        model.norm_text(grade) in {"HRB400", "HRB400E"}
+        and normalized_spec == 10
+        and normalized_length_mm(length) == 12000
+    )
+
+
+
+def import_production_fixed_rows(wb, table: str) -> list[dict]:
+    ws = wb.worksheets[0]
+    result = []
+    last_period = zh("\u4e0a\u65ec")
+    last_spec = ""
+    for row_index in range(3, ws.max_row + 1):
+        period = model.norm_text(cell_value(ws, row_index, 1)) or last_period
+        spec = cell_value(ws, row_index, 2) or last_spec
+        grade = model.norm_text(cell_value(ws, row_index, 3))
+        length = cell_value(ws, row_index, 4)
+        if period:
+            last_period = period
+        if spec not in ("", None):
+            last_spec = spec
+        if all(cell_value(ws, row_index, col) in ("", None) for col in range(1, ws.max_column + 1)):
+            continue
+        if is_unavailable_production_combination(grade, spec, length):
+            continue
+        base = {"period": period or zh("\u4e0a\u65ec"), "spec": spec, "grade": grade, "length": length}
+        if table == "production_customer_demand":
+            base.update({
+                "prior_shortage": cell_value(ws, row_index, 6),
+                "suxichang": cell_value(ws, row_index, 7),
+                "shanghai": cell_value(ws, row_index, 8),
+                "nanjing": cell_value(ws, row_index, 9),
+                "yangzhou": cell_value(ws, row_index, 10),
+                "nantong": cell_value(ws, row_index, 11),
+                "yangzhou_actual": cell_value(ws, row_index, 12),
+                "yangzhou_forecast": cell_value(ws, row_index, 13),
+                "nantong_actual": cell_value(ws, row_index, 14),
+                "nantong_forecast": cell_value(ws, row_index, 15),
+                "hangzhou_actual": cell_value(ws, row_index, 16),
+                "hangzhou_forecast": cell_value(ws, row_index, 17),
+                "ningbo_actual": cell_value(ws, row_index, 18),
+                "ningbo_forecast": cell_value(ws, row_index, 19),
+                "direct_actual": cell_value(ws, row_index, 20),
+                "direct_forecast": cell_value(ws, row_index, 21),
+            })
+        elif table == "production_processing":
+            base.update({
+                "hangzhou": cell_value(ws, row_index, 7),
+                "suzhou": cell_value(ws, row_index, 8),
+                "dongtai": cell_value(ws, row_index, 9),
+                "jingu": cell_value(ws, row_index, 10),
+                "nanjing": cell_value(ws, row_index, 11),
+                "shanghai": cell_value(ws, row_index, 12),
+                "yangzhou": cell_value(ws, row_index, 13),
+                "factory": cell_value(ws, row_index, 14),
+            })
+        elif table == "production_adjustment":
+            base.update({
+                "factory_detail": cell_value(ws, row_index, 6),
+                "processing_storage": cell_value(ws, row_index, 7),
+                "stock": cell_value(ws, row_index, 8),
+                "customer_demand_total": cell_value(ws, row_index, 9),
+                "prior_shortage_total": cell_value(ws, row_index, 10),
+                "agreement_total": cell_value(ws, row_index, 11),
+                "actual_demand_total": cell_value(ws, row_index, 12),
+                "production_demand_gap": cell_value(ws, row_index, 13),
+                "agreement_discounted": cell_value(ws, row_index, 14),
+                "agreement_discount": cell_value(ws, row_index, 15),
+            })
+        if table == "production_customer_demand":
+            for field in CUSTOMER_DEMAND_QUANTITY_FIELDS:
+                base[field] = round_half_up_integer(base.get(field))
+        cleaned = {key: nonzero_or_text(value) for key, value in base.items()}
+        if cleaned.get("grade") or cleaned.get("spec") not in ("", None) or cleaned.get("length") not in ("", None):
+            result.append(cleaned)
+    return result
+
+def import_inventory_rows(wb) -> list[dict]:
+    ws = wb.worksheets[0]
+    result = []
+    last_spec = ""
+    for row_index in range(2, ws.max_row + 1):
+        spec = cell_value(ws, row_index, 1) or last_spec
+        grade = model.norm_text(cell_value(ws, row_index, 2))
+        length = cell_value(ws, row_index, 3)
+        stock = cell_value(ws, row_index, 4)
+        if spec not in ("", None):
+            last_spec = spec
+        if all(cell_value(ws, row_index, col) in ("", None) for col in range(1, min(ws.max_column, 4) + 1)):
+            continue
+        if not grade and spec in ("", None) and length in ("", None):
+            continue
+        if is_unavailable_production_combination(grade, spec, length):
+            continue
+        result.append({
+            "spec": spec,
+            "grade": grade,
+            "length": length,
+            "stock": stock,
+        })
+    return result
+
 def import_excel_rows(table: str, file_bytes: bytes) -> list[dict]:
     if load_workbook is None:
         raise model.ModelInputError(zh("\u5bfc\u5165\u5931\u8d25\uff1a\u672a\u5b89\u88c5 openpyxl \u4f9d\u8d56\u3002"))
@@ -123,6 +317,7 @@ def import_excel_rows(table: str, file_bytes: bytes) -> list[dict]:
     h_line2 = zh("\u751f\u4ea7\u6761\u7ebf")
     h_grade = zh("\u724c\u53f7")
     h_spec = zh("\u89c4\u683c")
+    h_length = zh("\u957f\u5ea6")
     h_tons = zh("\u5428\u4f4d")
     h_demand_tons = zh("\u9700\u6c42\u5428\u4f4d")
     h_daily = zh("\u65e5\u4ea7\u91cf")
@@ -132,9 +327,59 @@ def import_excel_rows(table: str, file_bytes: bytes) -> list[dict]:
     h_upper = zh("\u6bd4\u4f8b\u4e0a\u9650")
     h_forecast_tons = zh("\u5ba2\u6237\u9884\u62a5\u5428\u4f4d")
     h_forecast2 = zh("\u9884\u62a5\u5428\u4f4d")
+    h_total_resource = zh("\u603b\u8d44\u6e90\u91cf")
+    h_total = zh("\u603b\u8d44\u6e90")
+    h_foreign_resource = zh("\u5916\u8d38\u8d44\u6e90\u91cf")
+    h_domestic_resource = zh("\u5185\u8d38\u8d44\u6e90\u91cf")
+    h_hrb500e_supply = zh("HRB500E\u4fdd\u4f9b\u91cf")
+    h_six_supply = zh("600\u5146\u5e15\u4fdd\u4f9b\u91cf")
+    h_four_resource = zh("HRB400/HRB400E\u8d44\u6e90\u91cf")
+    h_days = zh("\u751f\u4ea7\u5929\u6570")
+    h_days2 = zh("\u5929\u6570")
+    h_stock = zh("\u5e93\u5b58")
 
-    if table == "foreign":
-        rows = find_rows_in_workbook(wb, [zh("\u5916\u8d38\u6392\u4ea7\u660e\u7ec6")], [h_period, h_line, h_grade, h_spec, h_tons])
+    valid_empty = False
+
+    if table == "resources":
+        rows = find_rows_in_workbook(wb, [zh("\u65ec\u5ea6\u8d44\u6e90\u8bf4\u660e")], [h_period])
+        result = []
+        for row in rows:
+            period = model.norm_text(row_value(row, [h_period])) or zh("\u4e0a\u65ec")
+            total = row_value(row, [h_total_resource, h_total])
+            if total in ("", None):
+                continue
+            result.append({
+                "period": period,
+                "total": total,
+                "foreign": row_value(row, [h_foreign_resource]),
+                "domestic": row_value(row, [h_domestic_resource]),
+                "hrb500e": row_value(row, [h_hrb500e_supply]),
+                "six_hundred": row_value(row, [h_six_supply]),
+                "four_hundred": row_value(row, [h_four_resource]),
+            })
+    elif table == "calendar":
+        rows = find_rows_in_workbook(wb, [zh("\u751f\u4ea7\u65e5\u5386")], [h_line, h_days])
+        if not rows:
+            rows = find_rows_in_workbook(wb, [zh("\u751f\u4ea7\u65e5\u5386")], [h_line, h_days2])
+        result = []
+        last_period = zh("\u4e0a\u65ec")
+        for row in rows:
+            period = model.norm_text(row_value(row, [h_period])) or last_period
+            if period:
+                last_period = period
+            line = model.norm_text(row_value(row, [h_line, h_line2]))
+            days = row_value(row, [h_days, h_days2])
+            if not line or days in ("", None):
+                continue
+            result.append({"period": period or zh("\u4e0a\u65ec"), "line": line, "days": days})
+    elif table == "production_inventory":
+        result = import_inventory_rows(wb)
+    elif table in {"production_customer_demand", "production_processing", "production_adjustment"}:
+        result = import_production_fixed_rows(wb, table)
+    elif table == "foreign":
+        required = [h_period, h_line, h_grade, h_spec, h_tons]
+        rows = find_rows_in_workbook(wb, [zh("\u5916\u8d38\u6392\u4ea7\u660e\u7ec6")], required)
+        valid_empty = workbook_has_headers(wb, [zh("\u5916\u8d38\u6392\u4ea7\u660e\u7ec6")], required)
         result = [
             {
                 "period": model.norm_text(row_value(row, [h_period])),
@@ -204,21 +449,29 @@ def import_excel_rows(table: str, file_bytes: bytes) -> list[dict]:
             result.append({"spec": spec, "lower": lower, "upper": upper})
     elif table == "forecast":
         rows = find_rows_in_workbook(wb, ["400" + zh("\u5146\u5e15\u5ba2\u6237\u9700\u6c42\u9884\u62a5")], [h_grade, h_spec])
-        result = [
-            {
+        result = []
+        for row in rows:
+            tons = row_value(row, [h_forecast_tons, h_forecast2, h_demand_tons, h_tons])
+            if tons in ("", None):
+                continue
+            spec = row_value(row, [h_spec])
+            length = row_value(row, [h_length])
+            if (length in ("", None)) and isinstance(spec, str) and "*" in spec:
+                left, right = spec.split("*", 1)
+                spec = left.strip()
+                length = right.strip()
+            result.append({
                 "period": model.norm_text(row_value(row, [h_period])) or zh("\u4e0a\u65ec"),
                 "grade": model.norm_text(row_value(row, [h_grade])),
-                "spec": row_value(row, [h_spec]),
-                "tons": row_value(row, [h_forecast_tons, h_forecast2, h_demand_tons, h_tons]),
-            }
-            for row in rows
-            if row_value(row, [h_forecast_tons, h_forecast2, h_demand_tons, h_tons]) not in ("", None)
-        ]
+                "spec": spec,
+                "length": model.norm_text(length),
+                "tons": tons,
+            })
     else:
         raise model.ModelInputError(zh("\u5bfc\u5165\u5931\u8d25\uff1a\u672a\u77e5\u7684\u8868\u683c\u7c7b\u578b\u3002"))
 
     result = [row for row in result if any(value not in ("", None) for value in row.values())]
-    if not result:
+    if not result and not valid_empty:
         raise model.ModelInputError(zh("\u5bfc\u5165\u5931\u8d25\uff1a\u6ca1\u6709\u8bc6\u522b\u5230\u6709\u6548\u6570\u636e\uff0c\u8bf7\u68c0\u67e5\u5de5\u4f5c\u8868\u540d\u79f0\u548c\u8868\u5934\u3002"))
     return result
 
@@ -295,11 +548,11 @@ def build_cashflow_summary(plan: list[dict], cashflow: dict[tuple[str, int], flo
         note = ""
         if item["missing"]:
             note = zh("\u7f3a\u5c11\u73b0\u91d1\u6d41\uff1a") + zh("\u3001").join(sorted(item["missing"]))
-        rows.append({key_category: category, key_tons: round(item["tons"], 4), key_cash: round(item["cash"], 4), key_note: note})
+        rows.append({key_category: category, key_tons: round(item["tons"], 4), key_cash: round(item["cash"]), key_note: note})
     rows.append({
         key_category: zh("\u6c47\u603b"),
         key_tons: round(total_tons, 4),
-        key_cash: round(total_cash, 4),
+        key_cash: round(total_cash),
         key_note: "" if not total_missing else zh("\u90e8\u5206\u724c\u53f7\u89c4\u683c\u7f3a\u5c11\u73b0\u91d1\u6d41\uff0c\u6c47\u603b\u672a\u5305\u542b\u7f3a\u5931\u9879"),
     })
     return rows
@@ -315,15 +568,42 @@ def workbook_bytes(rows: list[dict], headers: list[str], sheet_name: str) -> byt
     wb.save(stream)
     return stream.getvalue()
 
+def write_debug_json(path: Path, payload: dict) -> None:
+    try:
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def solve_payload(payload: dict) -> dict:
+    foreign_by_period = {}
+    for row in clean_rows(payload.get("foreign", [])):
+        period = model.norm_text(row.get("period"))
+        foreign_by_period[period] = foreign_by_period.get(period, 0.0) + to_float(row.get("tons"))
+
+    hrb500e_by_period = {}
+    six_by_period = {}
+    for row in clean_rows(payload.get("demands", [])):
+        period = model.norm_text(row.get("period"))
+        grade = model.norm_grade(row.get("grade"))
+        tons = to_float(row.get("tons"))
+        if grade == "HRB500E":
+            hrb500e_by_period[period] = hrb500e_by_period.get(period, 0.0) + tons
+        if grade in model.SIX_HUNDRED_GRADES:
+            six_by_period[period] = six_by_period.get(period, 0.0) + tons
+
+    def resource_value(row, field, fallback):
+        value = row.get(field)
+        return fallback if value in ("", None) else value
+
     resources = []
     for row in clean_rows(payload.get("resources", [])):
         period = model.norm_text(row.get("period"))
         total = model.tons_from_resource(row.get("total"), f"{period} 总资源量")
-        foreign = model.tons_from_resource(row.get("foreign"), f"{period} 外贸资源量")
+        foreign = model.tons_from_resource(resource_value(row, "foreign", foreign_by_period.get(period, 0.0)), f"{period} 外贸资源量")
         domestic = total - foreign
-        hrb500e = model.tons_from_resource(row.get("hrb500e"), f"{period} 500兆帕保供量")
-        six = model.tons_from_resource(row.get("six_hundred"), f"{period} 600兆帕保供量")
+        hrb500e = model.tons_from_resource(resource_value(row, "hrb500e", hrb500e_by_period.get(period, 0.0)), f"{period} 500兆帕保供量")
+        six = model.tons_from_resource(resource_value(row, "six_hundred", six_by_period.get(period, 0.0)), f"{period} 600兆帕保供量")
         four_tons = domestic - hrb500e - six
         resources.append(model.ResourceRow(period, total, foreign, domestic, hrb500e, six, four_tons))
 
@@ -371,10 +651,20 @@ def solve_payload(payload: dict) -> dict:
 
     forecasts = []
     for row in clean_rows(payload.get("forecast", [])):
-        tons = to_float(row.get("tons"))
+        try:
+            tons = to_float(row.get("tons"))
+        except (TypeError, ValueError, model.ModelInputError):
+            continue
         if tons == 0:
             continue
-        forecasts.append(model.ForecastRow(model.norm_text(row.get("period")), model.norm_grade(row.get("grade")), to_int(row.get("spec")), tons))
+        grade = model.norm_grade(row.get("grade"))
+        if not grade:
+            continue
+        try:
+            spec = to_int(row.get("spec"))
+        except (TypeError, ValueError, model.ModelInputError):
+            continue
+        forecasts.append(model.ForecastRow(model.norm_text(row.get("period")), grade, spec, model.norm_text(row.get("length")), tons))
 
     if not resources:
         raise model.ModelInputError("至少需要填写一行旬度资源")
@@ -446,7 +736,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parsed.path == "/api/solve":
                 payload = json.loads(self.rfile.read(length).decode("utf-8"))
-                self.send_json(200, solve_payload(payload))
+                write_debug_json(DEBUG_PAYLOAD_PATH, payload)
+                result = solve_payload(payload)
+                write_debug_json(DEBUG_RESULT_PATH, {"plan_count": len(result.get("plan", [])), "check_count": len(result.get("checks", []))})
+                self.send_json(200, result)
                 return
             if parsed.path == "/api/export-excel":
                 payload = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -465,6 +758,7 @@ class Handler(BaseHTTPRequestHandler):
             if diagnostics is not None:
                 body["diagnostics"] = diagnostics
             self.send_json(400, body)
+            write_debug_json(DEBUG_ERROR_PATH, body)
         except Exception as exc:  # pragma: no cover
             self.send_json(500, {"error": f"程序错误：{exc}"})
 
@@ -478,6 +772,25 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

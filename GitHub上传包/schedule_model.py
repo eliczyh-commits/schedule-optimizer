@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import argparse
 import math
@@ -10,7 +10,7 @@ from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent
 SEARCH_DIRS = [BASE_DIR, Path.cwd()]
-for LOCAL_LIBS in [candidate / name for candidate in SEARCH_DIRS for name in ("libs", ".python-libs2", ".python-libs")]:
+for LOCAL_LIBS in [candidate / "libs" for candidate in SEARCH_DIRS]:
     if LOCAL_LIBS.exists():
         sys.path.insert(0, str(LOCAL_LIBS))
 
@@ -27,7 +27,8 @@ except ImportError:  # pragma: no cover
     raise SystemExit(2)
 
 
-UNIT_TONS = 100
+UNIT_TONS = 1.0
+DAY_DISPLAY_TOLERANCE = 0.005
 FOUR_HUNDRED_GRADES = {"HRB400", "HRB400E"}
 PRIORITY_GRADES = {"HRB500E", "T63E/E/G", "T63/E/G"}
 SIX_HUNDRED_GRADES = {"T63E/E/G", "T63/E/G"}
@@ -42,12 +43,12 @@ class ModelInputError(ValueError):
 @dataclass(frozen=True)
 class ResourceRow:
     period: str
-    total: int
-    foreign: int
-    domestic: int
-    hrb500e: int
-    six_hundred: int
-    four_hundred: int
+    total: float
+    foreign: float
+    domestic: float
+    hrb500e: float
+    six_hundred: float
+    four_hundred: float
 
 
 @dataclass(frozen=True)
@@ -64,7 +65,7 @@ class DemandRow:
     period: str
     grade: str
     spec: int
-    tons: int
+    tons: float
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,7 @@ class ForecastRow:
     period: str
     grade: str
     spec: int
+    length: str
     tons: float
 
 
@@ -111,17 +113,17 @@ def as_spec(value: Any, field: str = "规格") -> int:
     return int(round(number))
 
 
-def tons_from_resource(value: Any, field: str) -> int:
+def tons_from_resource(value: Any, field: str) -> float:
     number = as_float(value, field)
-    tons = number * 10000 if abs(number) < 1000 else number
-    return int(round(tons))
+    return number * 10000 if abs(number) < 1000 else number
 
 
-def tons_to_units(tons: float, field: str) -> int:
-    units = tons / UNIT_TONS
-    if abs(units - round(units)) > 1e-9:
-        raise ModelInputError(f"{field} 必须是 {UNIT_TONS} 吨的整数倍，当前吨位：{tons}")
-    return int(round(units))
+def tons_equal(left: float, right: float) -> bool:
+    return abs(left - right) <= 1e-6
+
+
+def tons_to_units(tons: float, field: str) -> float:
+    return as_float(tons, field) / UNIT_TONS
 
 
 def sheet_rows(ws, required_headers: list[str] | None = None) -> list[dict[str, Any]]:
@@ -355,6 +357,7 @@ def parse_forecast(ws, default_period: str) -> list[ForecastRow]:
                 norm_text(row.get("旬度")) or default_period,
                 grade,
                 as_spec(first_present(row, ["规格"], "规格")),
+                norm_text(row.get(cn("\u957f\u5ea6"))),
                 as_float(raw_tons, f"400兆帕客户需求预报第{idx}行客户预报吨位"),
             )
         )
@@ -479,12 +482,19 @@ def diagnose_relaxed_conflicts(
         if not 0 <= lower <= upper <= 1:
             continue
         spec_vars = [var for (grade, spec, _line), var in variables.items() if grade in FOUR_HUNDRED_GRADES and spec == ratio.spec]
-        min_units = math.ceil(lower * four_units - 1e-9)
-        max_units = math.floor(upper * four_units + 1e-9)
+        min_units = lower * four_units
+        max_units = upper * four_units
         lower_slack = add_slack(cn("400\u89c4\u683c\u6bd4\u4f8b\u4e0b\u9650"), str(ratio.spec), cn("\u5173\u952e\u539f\u56e0"), cn("\u8be5\u89c4\u683c\u4e0b\u9650\u8981\u6c42\u504f\u9ad8\uff0c\u81f3\u5c11\u7f3a {value} \u5428\u624d\u80fd\u8fbe\u5230\u4e0b\u9650\u3002"), 1000)
         upper_slack = add_slack(cn("400\u89c4\u683c\u6bd4\u4f8b\u4e0a\u9650"), str(ratio.spec), cn("\u5173\u952e\u539f\u56e0"), cn("\u8be5\u89c4\u683c\u4e0a\u9650\u504f\u7d27\uff0c\u81f3\u5c11\u9700\u8981\u653e\u5bbd {value} \u5428\u624d\u6392\u5f97\u4e0b\u3002"), 1000)
         problem += pulp.lpSum(spec_vars) + lower_slack / UNIT_TONS >= min_units
         problem += pulp.lpSum(spec_vars) - upper_slack / UNIT_TONS <= max_units
+        for grade in sorted(FOUR_HUNDRED_GRADES):
+            grade_vars = [var for (var_grade, _spec, _line), var in variables.items() if var_grade == grade]
+            grade_spec_vars = [var for (var_grade, spec, _line), var in variables.items() if var_grade == grade and spec == ratio.spec]
+            grade_lower_slack = add_slack(cn("400牌号内规格比例下限"), f"{grade}-{ratio.spec}", cn("关键原因"), f"{grade} " + cn("该规格在本牌号内下限要求偏高，至少缺 {value} 吨才能达到下限。"), 1000)
+            grade_upper_slack = add_slack(cn("400牌号内规格比例上限"), f"{grade}-{ratio.spec}", cn("关键原因"), f"{grade} " + cn("该规格在本牌号内上限偏紧，至少需要放宽 {value} 吨才排得下。"), 1000)
+            problem += pulp.lpSum(grade_spec_vars) + grade_lower_slack / UNIT_TONS >= lower * pulp.lpSum(grade_vars)
+            problem += pulp.lpSum(grade_spec_vars) - grade_upper_slack / UNIT_TONS <= upper * pulp.lpSum(grade_vars)
 
     for grade, (raw_lower, raw_upper) in normalized_grade_ratio_rules(grade_ratios).items():
         grade = norm_grade(grade)
@@ -494,15 +504,11 @@ def diagnose_relaxed_conflicts(
         upper = ratio_percent_to_fraction(float(raw_upper))
         if not 0 <= lower <= upper <= 1:
             continue
-        for spec in ratio_specs:
-            same_spec_vars = [var for (var_grade, var_spec, _line), var in variables.items() if var_grade in FOUR_HUNDRED_GRADES and var_spec == spec]
-            grade_spec_vars = [var for (var_grade, var_spec, _line), var in variables.items() if var_grade == grade and var_spec == spec]
-            if not same_spec_vars:
-                continue
-            lower_slack = add_slack(cn("400\u724c\u53f7\u6bd4\u4f8b\u4e0b\u9650"), f"{spec}-{grade}", cn("\u5173\u952e\u539f\u56e0"), f"{spec}?? {grade} " + cn("\u4e0b\u9650\u8981\u6c42\u504f\u9ad8\uff0c\u81f3\u5c11\u7f3a {value} \u5428\u624d\u80fd\u8fbe\u5230\u8be5\u89c4\u683c\u5185\u7684\u724c\u53f7\u6bd4\u4f8b\u4e0b\u9650\u3002"), 1000)
-            upper_slack = add_slack(cn("400\u724c\u53f7\u6bd4\u4f8b\u4e0a\u9650"), f"{spec}-{grade}", cn("\u5173\u952e\u539f\u56e0"), f"{spec}?? {grade} " + cn("\u4e0a\u9650\u504f\u7d27\uff0c\u81f3\u5c11\u9700\u8981\u653e\u5bbd {value} \u5428\u624d\u6392\u5f97\u4e0b\u3002"), 1000)
-            problem += pulp.lpSum(grade_spec_vars) + lower_slack / UNIT_TONS >= lower * pulp.lpSum(same_spec_vars)
-            problem += pulp.lpSum(grade_spec_vars) - upper_slack / UNIT_TONS <= upper * pulp.lpSum(same_spec_vars)
+        grade_vars = [var for (var_grade, _spec, _line), var in variables.items() if var_grade == grade]
+        lower_slack = add_slack(cn("400\u724c\u53f7\u6bd4\u4f8b\u4e0b\u9650"), grade, cn("\u5173\u952e\u539f\u56e0"), f"{grade} " + cn("\u6574\u4f53\u4e0b\u9650\u8981\u6c42\u504f\u9ad8\uff0c\u81f3\u5c11\u7f3a {value} \u5428\u624d\u80fd\u8fbe\u5230 400\u5146\u5e15\u603b\u91cf\u4e2d\u7684\u724c\u53f7\u6bd4\u4f8b\u4e0b\u9650\u3002"), 1000)
+        upper_slack = add_slack(cn("400\u724c\u53f7\u6bd4\u4f8b\u4e0a\u9650"), grade, cn("\u5173\u952e\u539f\u56e0"), f"{grade} " + cn("\u6574\u4f53\u4e0a\u9650\u504f\u7d27\uff0c\u81f3\u5c11\u9700\u8981\u653e\u5bbd {value} \u5428\u624d\u6392\u5f97\u4e0b\u3002"), 1000)
+        problem += pulp.lpSum(grade_vars) + lower_slack / UNIT_TONS >= lower * pulp.lpSum(four_vars)
+        problem += pulp.lpSum(grade_vars) - upper_slack / UNIT_TONS <= upper * pulp.lpSum(four_vars)
 
     for line in period_lines:
         capacity_days = calendar[(period, line)]
@@ -588,8 +594,8 @@ def diagnose_period_input(
     for ratio in ratios:
         lower = ratio_percent_to_fraction(ratio.lower)
         upper = ratio_percent_to_fraction(ratio.upper)
-        min_units = math.ceil(lower * four_units - 1e-9)
-        max_units = math.floor(upper * four_units + 1e-9)
+        min_units = lower * four_units
+        max_units = upper * four_units
         min_sum += min_units
         max_sum += max_units
         spec_lines = sorted({line for grade in FOUR_HUNDRED_GRADES for line in eligible_lines(grade, ratio.spec, efficiency)})
@@ -613,7 +619,7 @@ def diagnose_period_input(
     if resource.four_hundred > 0 and not e_lines:
         diagnostics.append(diag_item(cn("HRB400E\u6297\u9707\u5360\u6bd4"), period, cn("\u4e0d\u53ef\u884c"), cn("400\u5146\u5e15\u8981\u6c42 HRB400E \u5360\u6bd4\u81f3\u5c11 65%\uff0c\u4f46\u4ea7\u54c1\u751f\u4ea7\u6548\u7387\u8868\u6ca1\u6709\u4efb\u4f55 HRB400E \u53ef\u6392\u4ea7\u8bb0\u5f55\u3002")))
     elif resource.four_hundred > 0:
-        diagnostics.append(diag_item(cn("HRB400E\u6297\u9707\u5360\u6bd4"), period, cn("\u53ef\u68c0\u67e5"), cn("\u81f3\u5c11\u9700\u8981 HRB400E") + f" {math.ceil(0.65 * four_units - 1e-9) * UNIT_TONS} " + cn("\u5428\uff1b\u53ef\u6392 HRB400E \u7684\u4ea7\u7ebf\uff1a") + f"{', '.join(e_lines)}" + cn("\u3002")))
+        diagnostics.append(diag_item(cn("HRB400E\u6297\u9707\u5360\u6bd4"), period, cn("\u53ef\u68c0\u67e5"), cn("\u81f3\u5c11\u9700\u8981 HRB400E") + f" {0.65 * four_units * UNIT_TONS} " + cn("\u5428\uff1b\u53ef\u6392 HRB400E \u7684\u4ea7\u7ebf\uff1a") + f"{', '.join(e_lines)}" + cn("\u3002")))
 
     if not any(row.get(cn("\u5224\u65ad")) == cn("\u4e0d\u53ef\u884c") for row in diagnostics):
         diagnostics.append(diag_item(cn("\u7efc\u5408\u5224\u65ad"), period, cn("\u9700\u7efc\u5408\u8c03\u6574"), cn("\u5355\u9879\u68c0\u67e5\u672a\u53d1\u73b0\u7edd\u5bf9\u9519\u8bef\uff0c\u901a\u5e38\u662f\u591a\u4e2a\u7ea6\u675f\u53e0\u52a0\u5bfc\u81f4\uff1a\u4fdd\u4f9b\u5360\u7528\u4ea7\u7ebf\u540e\uff0c400\u5146\u5e15\u6bd4\u4f8b\u3001HRB400E 65%\u5360\u6bd4\u4e0e\u5404\u4ea7\u7ebf\u65e5\u4ea7\u91cf\u7ec4\u5408\u65e0\u6cd5\u540c\u65f6\u6ee1\u8db3\u3002\u53ef\u4f18\u5148\u653e\u5bbd\u89c4\u683c\u6bd4\u4f8b\uff0c\u6216\u589e\u52a0\u76f8\u5173\u89c4\u683c/\u724c\u53f7\u7684\u53ef\u6392\u4ea7\u7ebf\u548c\u751f\u4ea7\u5929\u6570\u3002")))
@@ -643,31 +649,44 @@ def solve_period(
 
     hrb500e_sum = sum(d.tons for d in demand_for_period if d.grade == "HRB500E")
     six_sum = sum(d.tons for d in demand_for_period if d.grade in SIX_HUNDRED_GRADES)
-    if hrb500e_sum != resource.hrb500e:
+    if not tons_equal(hrb500e_sum, resource.hrb500e):
         raise ModelInputError(f"{period} HRB500E需求合计 {hrb500e_sum} 吨，与保供量 {resource.hrb500e} 吨不一致")
-    if six_sum != resource.six_hundred:
+    if not tons_equal(six_sum, resource.six_hundred):
         raise ModelInputError(f"{period} 600兆帕需求合计 {six_sum} 吨，与保供量 {resource.six_hundred} 吨不一致")
 
     total_domestic = resource.hrb500e + resource.six_hundred + resource.four_hundred
-    if total_domestic != resource.domestic:
+    if not tons_equal(total_domestic, resource.domestic):
         raise ModelInputError(f"{period} 内贸分项合计 {total_domestic} 吨，与内贸资源量 {resource.domestic} 吨不一致")
 
-    four_units = tons_to_units(resource.four_hundred, f"{period} 400兆帕资源量")
+    four_schedulable_tons = resource.four_hundred
+
     model = pulp.LpProblem(f"domestic_schedule_{period}", pulp.LpMaximize)
     variables: dict[tuple[str, int, str], pulp.LpVariable] = {}
+    variable_units: dict[tuple[str, int, str], float] = {}
 
     def add_var(grade: str, spec: int, line: str) -> pulp.LpVariable:
+        key = (grade, spec, line)
+        if key in variables:
+            return variables[key]
         name = f"x_{period}_{grade}_{spec}_{line}".replace("/", "_")
-        var = pulp.LpVariable(name, lowBound=0, cat=pulp.LpInteger)
-        variables[(grade, spec, line)] = var
+        unit = UNIT_TONS
+        category = pulp.LpContinuous
+        var = pulp.LpVariable(name, lowBound=0, cat=category)
+        variables[key] = var
+        variable_units[key] = unit
         return var
+
+    def tons_expr(key: tuple[str, int, str]) -> Any:
+        return variables[key] * variable_units[key]
 
     for demand in demand_for_period:
         lines = eligible_lines(demand.grade, demand.spec, efficiency)
         if not lines:
             raise ModelInputError(f"{period} 需求无可排产线：牌号={demand.grade}，规格={demand.spec}")
-        demand_vars = [add_var(demand.grade, demand.spec, line) for line in lines]
-        model += pulp.lpSum(demand_vars) == tons_to_units(demand.tons, f"{period} {demand.grade} {demand.spec}需求吨位")
+        demand_keys = [(demand.grade, demand.spec, line) for line in lines]
+        for key in demand_keys:
+            add_var(*key)
+        model += pulp.lpSum(tons_expr(key) for key in demand_keys) == demand.tons
 
     ratio_specs = sorted({r.spec for r in ratios})
     for grade in sorted(FOUR_HUNDRED_GRADES):
@@ -680,38 +699,45 @@ def solve_period(
             for line in lines:
                 add_var(grade, spec, line)
 
-    four_vars = [var for (grade, _spec, _line), var in variables.items() if grade in FOUR_HUNDRED_GRADES]
-    model += pulp.lpSum(four_vars) == four_units
+    four_keys = [key for key in variables if key[0] in FOUR_HUNDRED_GRADES]
+    four_terms = [tons_expr(key) for key in four_keys]
+    model += pulp.lpSum(four_terms) == four_schedulable_tons
 
     for ratio in ratios:
         lower = ratio_percent_to_fraction(ratio.lower)
         upper = ratio_percent_to_fraction(ratio.upper)
         if not 0 <= lower <= upper <= 1:
-            raise ModelInputError(f"\u89c4\u683c {ratio.spec} \u7684\u6bd4\u4f8b\u4e0a\u4e0b\u9650\u4e0d\u5408\u6cd5\uff1a\u8bf7\u6309\u767e\u5206\u6570\u586b\u5199\uff0c\u4f8b\u5982 10 \u8868\u793a 10%")
-        spec_vars = [var for (grade, spec, _line), var in variables.items() if grade in FOUR_HUNDRED_GRADES and spec == ratio.spec]
-        min_units = math.ceil(lower * four_units - 1e-9)
-        max_units = math.floor(upper * four_units + 1e-9)
-        if not spec_vars and min_units > 0:
-            raise ModelInputError(f"400???? {ratio.spec} ?????????????")
-        model += pulp.lpSum(spec_vars) >= min_units
-        model += pulp.lpSum(spec_vars) <= max_units
+            raise ModelInputError(f"规格 {ratio.spec} 的比例上下限不合法：请按百分数填写，例如 10 表示 10%")
+        spec_keys = [key for key in four_keys if key[1] == ratio.spec]
+        spec_terms = [tons_expr(key) for key in spec_keys]
+        min_tons = lower * four_schedulable_tons
+        max_tons = upper * four_schedulable_tons
+        if not spec_terms and min_tons > 0:
+            raise ModelInputError(f"{period} 400兆帕规格 {ratio.spec} 没有可排产线，无法满足规格比例下限")
+        model += pulp.lpSum(spec_terms) >= min_tons
+        model += pulp.lpSum(spec_terms) <= max_tons
+        for grade in sorted(FOUR_HUNDRED_GRADES):
+            grade_keys = [key for key in four_keys if key[0] == grade]
+            grade_spec_keys = [key for key in grade_keys if key[1] == ratio.spec]
+            grade_terms = [tons_expr(key) for key in grade_keys]
+            grade_spec_terms = [tons_expr(key) for key in grade_spec_keys]
+            if not grade_spec_terms and lower > 0:
+                raise ModelInputError(f"{period} {grade} {ratio.spec}规格没有可排产线，无法满足该规格在{grade}牌号内的比例下限")
+            model += pulp.lpSum(grade_spec_terms) >= lower * pulp.lpSum(grade_terms)
+            model += pulp.lpSum(grade_spec_terms) <= upper * pulp.lpSum(grade_terms)
 
     grade_ratio_rules = normalized_grade_ratio_rules(grade_ratios)
     for grade, (raw_lower, raw_upper) in grade_ratio_rules.items():
         grade = norm_grade(grade)
         if grade not in FOUR_HUNDRED_GRADES:
-            raise ModelInputError(f"400????????? HRB400 ? HRB400E?{grade}")
+            raise ModelInputError(f"400兆帕牌号比例只能填写 HRB400 或 HRB400E：{grade}")
         lower = ratio_percent_to_fraction(float(raw_lower))
         upper = ratio_percent_to_fraction(float(raw_upper))
         if not 0 <= lower <= upper <= 1:
-            raise ModelInputError(f"{grade} ????????????????????? 65 ?? 65%")
-        for spec in ratio_specs:
-            same_spec_vars = [var for (var_grade, var_spec, _line), var in variables.items() if var_grade in FOUR_HUNDRED_GRADES and var_spec == spec]
-            grade_spec_vars = [var for (var_grade, var_spec, _line), var in variables.items() if var_grade == grade and var_spec == spec]
-            if not same_spec_vars:
-                continue
-            model += pulp.lpSum(grade_spec_vars) >= lower * pulp.lpSum(same_spec_vars)
-            model += pulp.lpSum(grade_spec_vars) <= upper * pulp.lpSum(same_spec_vars)
+            raise ModelInputError(f"{grade} 牌号比例上下限不合法，请按百分数填写，例如 65 表示 65%")
+        grade_terms = [tons_expr(key) for key in four_keys if key[0] == grade]
+        model += pulp.lpSum(grade_terms) >= lower * pulp.lpSum(four_terms)
+        model += pulp.lpSum(grade_terms) <= upper * pulp.lpSum(four_terms)
 
     for line in period_lines:
         capacity_days = calendar[(period, line)]
@@ -723,34 +749,17 @@ def solve_period(
             if var_line != line:
                 continue
             daily = efficiency[(line, grade, spec)]
-            line_terms.append(var * UNIT_TONS / daily)
+            line_terms.append(var * variable_units[(grade, spec, var_line)] / daily)
         model += pulp.lpSum(line_terms) <= capacity_days - fixed_days
 
-    spec_line_flags: dict[tuple[int, str], pulp.LpVariable] = {}
-
     cash_objective = pulp.lpSum(
-        var * UNIT_TONS * cashflow.get((grade, spec), 0.0)
-        for (grade, spec, _line), var in variables.items()
-        if grade in FOUR_HUNDRED_GRADES
+        tons_expr(key) * cashflow.get((key[0], key[1]), 0.0)
+        for key in four_keys
     )
     model += cash_objective
 
     status = model.solve(pulp.PULP_CBC_CMD(msg=False))
-    if pulp.LpStatus[status] == "Optimal":
-        optimal_cash = pulp.value(cash_objective) or 0.0
-        model += cash_objective >= optimal_cash - 1e-6
-        total_units = max(1, tons_to_units(total_domestic, f"{period} ??????"))
-        for spec in sorted({spec for (_grade, spec, _line) in variables}):
-            for line in period_lines:
-                spec_line_vars = [var for (_grade, var_spec, var_line), var in variables.items() if var_spec == spec and var_line == line]
-                if not spec_line_vars:
-                    continue
-                flag = pulp.LpVariable(f"use_{period}_{spec}_{line}".replace("/", "_"), lowBound=0, upBound=1, cat=pulp.LpBinary)
-                spec_line_flags[(spec, line)] = flag
-                model += pulp.lpSum(spec_line_vars) <= total_units * flag
-        if spec_line_flags:
-            model.setObjective(pulp.lpSum(spec_line_flags.values()))
-            status = model.solve(pulp.PULP_CBC_CMD(msg=False))
+
     if pulp.LpStatus[status] != "Optimal":
         diagnostics = diagnose_period_input(resource, calendar, foreign_days, efficiency, demands, ratios, grade_ratios)
         key_kind = cn("\u5206\u6790\u9879")
@@ -766,10 +775,11 @@ def solve_period(
         raise exc
 
     plan = []
-    for (grade, spec, line), var in sorted(variables.items(), key=lambda item: (item[0][0], item[0][1], item[0][2])):
-        value = int(round(var.value() or 0))
-        if value > 0:
-            plan.append({"旬度": period, "牌号": grade, "规格": spec, "吨位": value * UNIT_TONS, "生产条线": line})
+    for key, var in sorted(variables.items(), key=lambda item: (item[0][0], item[0][1], item[0][2])):
+        grade, spec, line = key
+        value = round((var.value() or 0) * variable_units[key], 4)
+        if value > 1e-7:
+            plan.append({"旬度": period, "牌号": grade, "规格": spec, "吨位": value, "生产条线": line})
 
     checks = []
     used_days = defaultdict(float)
@@ -780,74 +790,86 @@ def solve_period(
         domestic = used_days.get(line, 0.0)
         total = foreign + domestic
         capacity = calendar[(period, line)]
-        checks.append({"校验项": "产线生产天数", "旬度": period, "产线": line, "结果": "通过" if total <= capacity + 1e-7 else "超限", "数值": round(total, 4), "说明": f"可用{capacity:.4f}天，外贸{foreign:.4f}天，内贸{domestic:.4f}天"})
+        within_capacity = total <= capacity or total - capacity < DAY_DISPLAY_TOLERANCE
+        checks.append({"校验项": "产线生产天数", "旬度": period, "产线": line, "结果": "通过" if within_capacity else "超限", "数值": round(total, 2), "说明": f"可用{capacity:.2f}天，外贸{foreign:.2f}天，内贸{domestic:.2f}天"})
 
-    by_grade = defaultdict(int)
-    by_spec = defaultdict(int)
+    by_grade = defaultdict(float)
+    by_spec = defaultdict(float)
+    by_grade_spec = defaultdict(float)
     total_cash = 0.0
     for row in plan:
         by_grade[row["牌号"]] += row["吨位"]
         if row["牌号"] in FOUR_HUNDRED_GRADES:
             by_spec[row["规格"]] += row["吨位"]
+            by_grade_spec[(row["牌号"], row["规格"])] += row["吨位"]
             total_cash += row["吨位"] * cashflow[(row["牌号"], row["规格"])]
 
+    four_total = by_grade["HRB400"] + by_grade["HRB400E"]
     checks.extend(
         [
             {"校验项": "HRB500E需求", "旬度": period, "产线": "", "结果": "通过", "数值": by_grade["HRB500E"], "说明": f"保供量{resource.hrb500e}吨"},
             {"校验项": "600兆帕需求", "旬度": period, "产线": "", "结果": "通过", "数值": by_grade["T63E/E/G"] + by_grade["T63/E/G"], "说明": f"保供量{resource.six_hundred}吨"},
-            {"校验项": "400兆帕资源", "旬度": period, "产线": "", "结果": "通过", "数值": by_grade["HRB400"] + by_grade["HRB400E"], "说明": f"资源量{resource.four_hundred}吨"},
+            {"校验项": "400兆帕资源", "旬度": period, "产线": "", "结果": "通过", "数值": four_total, "说明": f"资源量{resource.four_hundred}吨；连续吨位排产，资源已排满"},
             {"校验项": "400兆帕总现金流", "旬度": period, "产线": "", "结果": "通过", "数值": round(total_cash, 4), "说明": ""},
         ]
     )
     display_grade_rules = normalized_grade_ratio_rules(grade_ratios)
-    by_spec_grade = defaultdict(int)
-    for row in plan:
-        if row[cn("\u724c\u53f7")] in FOUR_HUNDRED_GRADES:
-            by_spec_grade[(row[cn("\u89c4\u683c")], row[cn("\u724c\u53f7")])] += row[cn("\u5428\u4f4d")]
-    for ratio in ratios:
-        spec_total = by_spec[ratio.spec]
-        for grade, (raw_lower, raw_upper) in display_grade_rules.items():
-            grade = norm_grade(grade)
-            if grade in FOUR_HUNDRED_GRADES:
-                value = by_spec_grade[(ratio.spec, grade)] / spec_total if spec_total else 0
-                checks.append({cn("\u6821\u9a8c\u9879"): cn("400\u5146\u5e15\u89c4\u683c") + f"{ratio.spec}-{grade}" + cn("\u724c\u53f7\u6bd4\u4f8b"), cn("\u65ec\u5ea6"): period, cn("\u4ea7\u7ebf"): "", cn("\u7ed3\u679c"): cn("\u901a\u8fc7"), cn("\u6570\u503c"): round(value, 4), cn("\u8bf4\u660e"): cn("\u8be5\u89c4\u683c\u5185\u8303\u56f4") + f"{format_pct(ratio_percent_to_fraction(float(raw_lower)))}-{format_pct(ratio_percent_to_fraction(float(raw_upper)))}"})
+    for grade, (raw_lower, raw_upper) in display_grade_rules.items():
+        grade = norm_grade(grade)
+        if grade in FOUR_HUNDRED_GRADES:
+            value = by_grade[grade] / four_total if four_total else 0
+            checks.append({cn("\u6821\u9a8c\u9879"): grade + cn("400\u5146\u5e15\u6574\u4f53\u724c\u53f7\u6bd4\u4f8b"), cn("\u65ec\u5ea6"): period, cn("\u4ea7\u7ebf"): "", cn("\u7ed3\u679c"): cn("\u901a\u8fc7"), cn("\u6570\u503c"): round(value, 4), cn("\u8bf4\u660e"): cn("\u6574\u4f53\u8303\u56f4") + f"{format_pct(ratio_percent_to_fraction(float(raw_lower)))}-{format_pct(ratio_percent_to_fraction(float(raw_upper)))}"})
 
     for ratio in ratios:
-        value = by_spec[ratio.spec] / resource.four_hundred if resource.four_hundred else 0
-        checks.append({"校验项": f"400兆帕规格{ratio.spec}比例", "旬度": period, "产线": "", "结果": "通过", "数值": round(value, 4), "说明": f"范围{ratio.lower}-{ratio.upper}"})
+        value = by_spec[ratio.spec] / four_total if four_total else 0
+        checks.append({"校验项": f"400兆帕规格{ratio.spec}整体比例", "旬度": period, "产线": "", "结果": "通过", "数值": round(value, 4), "说明": f"范围{ratio.lower}-{ratio.upper}"})
+        for grade in sorted(FOUR_HUNDRED_GRADES):
+            grade_total = by_grade[grade]
+            grade_spec_tons = by_grade_spec[(grade, ratio.spec)]
+            grade_value = grade_spec_tons / grade_total if grade_total else 0
+            checks.append({"校验项": f"{grade}规格{ratio.spec}牌号内比例", "旬度": period, "产线": "", "结果": "通过", "数值": round(grade_value, 4), "说明": f"范围{ratio.lower}-{ratio.upper}"})
     return plan, checks
 
-
 def build_suggestions(plan: list[dict[str, Any]], forecasts: list[ForecastRow]) -> list[dict[str, Any]]:
-    plan_sum = defaultdict(int)
+    k_period = cn("\u65ec\u5ea6")
+    k_grade = cn("\u724c\u53f7")
+    k_spec = cn("\u89c4\u683c")
+    k_tons = cn("\u5428\u4f4d")
+    plan_sum = defaultdict(float)
+    forecast_sum = defaultdict(float)
     for row in plan:
-        if row["牌号"] in FOUR_HUNDRED_GRADES:
-            plan_sum[(row["旬度"], row["牌号"], row["规格"])] += row["吨位"]
+        if row.get(k_grade) in FOUR_HUNDRED_GRADES:
+            plan_sum[(row.get(k_period), row.get(k_grade), row.get(k_spec))] += float(row.get(k_tons) or 0)
+    for item in forecasts:
+        forecast_sum[(item.period, item.grade, item.spec)] += item.tons
     suggestions = []
     for item in forecasts:
-        planned = plan_sum[(item.period, item.grade, item.spec)]
+        spec_key = (item.period, item.grade, item.spec)
+        planned_total = plan_sum[spec_key]
+        total_forecast = forecast_sum[spec_key]
+        planned = planned_total * item.tons / total_forecast if total_forecast else 0
         discount = planned / item.tons if item.tons else None
         if item.tons <= 0:
-            reason = "客户预报吨位为0，无法计算折扣"
+            reason = cn("\u5ba2\u6237\u9884\u62a5\u5428\u4f4d\u4e3a0\uff0c\u65e0\u6cd5\u8ba1\u7b97\u6298\u6263")
         elif planned >= item.tons:
-            reason = "方案可覆盖客户预报量"
+            reason = cn("\u65b9\u6848\u53ef\u8986\u76d6\u8be5\u957f\u5ea6\u5ba2\u6237\u9884\u62a5\u91cf")
         elif planned == 0:
-            reason = "方案未安排该牌号规格，通常受现金流、比例、抗震占比或产线能力约束影响"
+            reason = cn("\u65b9\u6848\u672a\u5b89\u6392\u8be5\u724c\u53f7\u89c4\u683c\uff0c\u957f\u5ea6\u5c42\u9762\u6682\u65e0\u53ef\u5206\u914d\u5428\u4f4d")
         else:
-            reason = "方案低于客户预报，建议按折扣承接；原方案保持现金流最优和约束达标"
+            reason = cn("\u65b9\u6848\u4f4e\u4e8e\u8be5\u957f\u5ea6\u5ba2\u6237\u9884\u62a5\uff0c\u5efa\u8bae\u6309\u6298\u6263\u627f\u63a5\uff1b\u539f\u65b9\u6848\u4e0d\u56e0\u957f\u5ea6\u62c6\u5206\u800c\u53cd\u5411\u8c03\u6574")
         suggestions.append(
             {
-                "旬度": item.period,
-                "牌号": item.grade,
-                "规格": item.spec,
-                "客户预报吨位": item.tons,
-                "排产方案吨位": planned,
-                "折扣": round(discount, 4) if discount is not None else "",
-                "简要原因": reason,
+                k_period: item.period,
+                k_grade: item.grade,
+                k_spec: item.spec,
+                cn("\u957f\u5ea6"): item.length,
+                cn("\u5ba2\u6237\u9884\u62a5\u5428\u4f4d"): item.tons,
+                cn("\u6392\u4ea7\u5428\u4f4d"): round(planned, 4),
+                cn("\u6298\u6263"): round(discount, 4) if discount is not None else "",
+                cn("\u7b80\u8981\u539f\u56e0"): reason,
             }
         )
     return suggestions
-
 
 def write_output(path: Path, plan: list[dict[str, Any]], checks: list[dict[str, Any]], suggestions: list[dict[str, Any]]) -> None:
     wb = Workbook()
@@ -864,7 +886,7 @@ def write_output(path: Path, plan: list[dict[str, Any]], checks: list[dict[str, 
 
     write_table(ws, plan, ["旬度", "牌号", "规格", "吨位", "生产条线"])
     write_table(wb.create_sheet("方案校验"), checks, ["校验项", "旬度", "产线", "结果", "数值", "说明"])
-    write_table(wb.create_sheet("400兆帕需求建议"), suggestions, ["旬度", "牌号", "规格", "客户预报吨位", "排产方案吨位", "折扣", "简要原因"])
+    write_table(wb.create_sheet("400兆帕需求建议"), suggestions, [cn("\u65ec\u5ea6"), cn("\u724c\u53f7"), cn("\u89c4\u683c"), cn("\u957f\u5ea6"), cn("\u5ba2\u6237\u9884\u62a5\u5428\u4f4d"), cn("\u6392\u4ea7\u5428\u4f4d"), cn("\u6298\u6263"), cn("\u7b80\u8981\u539f\u56e0")])
     wb.save(path)
 
 
@@ -910,5 +932,34 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
