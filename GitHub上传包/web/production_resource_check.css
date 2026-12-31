@@ -1,81 +1,83 @@
-.production-resource-check {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  margin: 12px 0;
-  padding: 14px 16px;
-  border: 1px solid #cbd8d4;
-  border-left: 4px solid #6f8d84;
-  border-radius: 8px;
-  background: #f7faf9;
-  color: #25332f;
-}
-
-.production-resource-check__title {
-  display: grid;
-  gap: 4px;
-  min-width: 260px;
-}
-
-.production-resource-check__title strong {
-  font-size: 15px;
-}
-
-.production-resource-check__title span,
-.production-resource-check__metrics span {
-  color: #65736f;
+#productionResourceCheck {
+  position: sticky;
+  top: calc(var(--fixed-header-h) + var(--workbench-header-h, 60px));
+  z-index: 5;
+  background: white;
+  padding: 6px 0 10px;
   font-size: 12px;
-}
-
-.production-resource-check__metrics {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(130px, 1fr));
-  gap: 10px;
-  width: min(620px, 58%);
-}
-
-.production-resource-check__metrics > div {
-  display: grid;
-  gap: 3px;
-  padding-left: 12px;
-  border-left: 1px solid #d8e2df;
-}
-
-.production-resource-check__metrics strong {
-  font-size: 15px;
   font-variant-numeric: tabular-nums;
 }
 
-.production-resource-check.is-available,
-.production-resource-check.is-exact {
-  border-left-color: #16735f;
-  background: #f1f8f5;
+.capacity-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 174px), 1fr));
+  border: 1px solid var(--line);
+  border-radius: 6px 6px 0 0;
+  background: #f7faf9;
+  overflow: hidden;
 }
 
-.production-resource-check.is-available .production-resource-check__difference strong,
-.production-resource-check.is-exact .production-resource-check__difference strong {
-  color: #12624f;
+.capacity-item {
+  padding: 9px 12px;
+  box-shadow: 1px 0 var(--line), 0 1px var(--line);
+  overflow-wrap: anywhere;
 }
 
-.production-resource-check.is-over {
-  border-color: #efb4ad;
-  border-left-color: #c83f35;
-  background: #fff3f1;
+.capacity-item > div, .capacity-selection {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
 }
 
-.production-resource-check.is-over .production-resource-check__title strong,
-.production-resource-check.is-over .production-resource-check__difference strong {
-  color: #b52f27;
+.capacity-item b { font-size: 13px; }
+.capacity-item small, .capacity-item span, .capacity-selection { color: #566970; }
+.capacity-item small { display: block; font-size: 12px; margin-top: 4px; }
+.capacity-item strong { font-size: 14px; color: #58676e; margin-left: auto; }
+.capacity-item.free strong { color: #08694f; }
+.capacity-item.affected { background: #e7f5ef; box-shadow: inset 0 3px #13795f; }
+.capacity-item.over { background: #fff2ef; }
+.capacity-item.over.affected { box-shadow: inset 0 3px #bd3629; }
+.capacity-item.over strong { color: #b62e25; }
+.capacity-item.unknown, .capacity-warning { background: #fff7e6; }
+.capacity-item.unknown strong, .capacity-warning { color: #8b4707; }
+.capacity-warning { padding: 6px 12px; margin: 0; overflow-wrap: anywhere; }
+.capacity-selection {
+  align-items: center;
+  gap: 4px 14px;
+  padding: 6px 12px;
+  line-height: 18px;
+  min-height: 34px;
+  border: 1px solid var(--line);
+  border-top: 0;
+  border-radius: 0 0 6px 6px;
+  overflow-wrap: anywhere;
+}
+.capacity-selection strong, .capacity-selection b { color: var(--accent-strong); }
+main:has(#productionPlan.active) { padding-bottom: 0; }
+.production-plan-block { margin-bottom: 0; }
+.production-workbench-panel .production_adjustment-wrap {
+  max-height: clamp(220px, calc(100dvh - var(--fixed-header-h) - var(--workbench-header-h, 60px) - var(--workbench-check-h, 110px) - 18px), 760px);
+}
+.production_adjustment-wrap input[data-field="factory_detail"]:focus {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.production-workbench-panel .production_adjustment-wrap input { min-width: 0; }
+.production_adjustment-wrap th:nth-child(3) { width: 80px; }
+.production_adjustment-wrap input[data-field="grade"] { padding-inline: 3px; }
+.production-workbench-panel.compact-height > .panel-head,
+.production-workbench-panel.compact-height #productionResourceCheck {
+  position: static;
 }
 
-@media (max-width: 980px) {
-  .production-resource-check {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .production-resource-check__metrics {
-    width: 100%;
-  }
+@media (max-width: 1200px) {
+  .capacity-item { padding: 6px 8px; }
+  .capacity-item:first-child small { text-wrap: balance; }
+  .capacity-item > div { gap: 2px 5px; }
+  .capacity-item strong { font-size: 12px; }
+  .capacity-item small { font-size: 11px; }
+}
+@media (max-width: 900px) {
+  .capacity-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .capacity-selection { padding: 6px 8px; }
 }

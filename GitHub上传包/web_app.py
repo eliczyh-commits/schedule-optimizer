@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -28,12 +29,13 @@ DEBUG_RESULT_PATH = BASE_DIR / "tmp_last_solve_result.json"
 DEBUG_ERROR_PATH = BASE_DIR / "tmp_last_solve_error.json"
 
 EMPTY_DEFAULTS = {
-    "resources": [{"period": "上旬", "total": "", "foreign": "", "domestic": "", "hrb500e": "", "six_hundred": "", "four_hundred": ""}],
+    "resources": [{"period": "", "total": "", "foreign": "", "domestic": "", "hrb500e": "", "six_hundred": "", "four_hundred": ""}],
     "calendar": [{"period": "上旬", "line": "棒三", "days": ""}, {"period": "上旬", "line": "棒五A线", "days": ""}, {"period": "上旬", "line": "棒五B线", "days": ""}],
     "foreign": [],
     "efficiency": [],
     "cashflow": [],
     "demands": [],
+    "specials": [],
     "ratios": [],
     "grade_ratios": [{"grade": "HRB400E", "lower": 60, "upper": 100}, {"grade": "HRB400", "lower": 30, "upper": 40}],
     "forecast": [],
@@ -307,10 +309,95 @@ def import_inventory_rows(wb) -> list[dict]:
         })
     return result
 
+def import_actual_output(wb) -> list[dict]:
+    fields = ("旬度", "牌号", "规格", "产出量")
+    for ws in wb.worksheets:
+        rows = enumerate(ws.iter_rows(values_only=True), 1)
+        for number, values in rows:
+            if number > 30:
+                break
+            names = [model.norm_text(v) for v in values]
+            if not all(field in names for field in fields):
+                continue
+            columns = [names.index(field) for field in fields]
+            result = []
+            for index, values in rows:
+                period, grade, spec, tons = [model.norm_text(values[i]) for i in columns]
+                if not any((period, grade, spec, tons)):
+                    continue
+                if any(v in ("小计", "合计", "总计") for v in (period, grade, spec)):
+                    continue
+                pos = f"{ws.title} 第{index}行"
+                if period not in ("上旬", "中旬", "下旬"):
+                    raise model.ModelInputError(f"{pos}：旬度必须为上旬、中旬或下旬。")
+                grade = model.norm_grade(grade)
+                if not grade or not grade[0].isalnum():
+                    raise model.ModelInputError(f"{pos}：请检查牌号。")
+                size = model.as_float(spec.lstrip("Φφ"), f"{pos} 规格")
+                if not size.is_integer() or size <= 0:
+                    raise model.ModelInputError(f"{pos}：规格必须为正整数。")
+                amount = model.as_float(tons, f"{pos} 产出量")
+                if not math.isfinite(amount) or amount < 0:
+                    raise model.ModelInputError(f"{pos}：产出量必须为非负数。")
+                result.append({"period": period, "grade": grade, "spec": int(size), "tons": amount})
+            if not result:
+                raise model.ModelInputError("实际产量表没有明细，未替换已有数据。")
+            return result
+    raise model.ModelInputError("实际产量表需包含四列：旬度、牌号、规格、产出量。")
+
+
+def special_orders(rows):
+    rates = {}
+    amounts = {}
+    for index, row in enumerate(rows, 1):
+        if not any(model.norm_text(v) for v in row.values()):
+            continue
+        label = f"特殊规格保供第{index}条"
+        period = model.norm_text(row.get("period"))
+        grade = model.norm_grade(row.get("grade"))
+        if period not in ("上旬", "中旬", "下旬") or grade not in model.FOUR_HUNDRED_GRADES:
+            raise model.ModelInputError(f"{label}：请检查旬度和牌号，仅限 HRB400、HRB400E")
+        spec = model.as_float(model.norm_text(row.get("spec")).lstrip("Φφ"), label + "规格")
+        length = normalized_length_mm(row.get("length"))
+        tons = model.as_float(row.get("tons"), label + "吨位")
+        if not spec.is_integer() or spec <= 0 or not length or not length.is_integer() or length <= 0:
+            raise model.ModelInputError(f"{label}：请输入正整数规格和有效长度（毫米）")
+        if spec in (10, 12, 14, 16, 18, 20, 22, 25, 28, 32):
+            raise model.ModelInputError(f"{label}：{int(spec)} 为常规规格，请勿重复录入")
+        if not math.isfinite(tons) or tons <= 0 or round(tons, 6) != tons:
+            raise model.ModelInputError(f"{label}：吨位必须大于零且最多六位小数")
+        key = period, grade, int(spec)
+        if model.norm_text(row.get("cashflow")):
+            rate = model.as_float(row["cashflow"], label + "现金流")
+            if not math.isfinite(rate) or (key in rates and rates[key] != rate):
+                raise model.ModelInputError(f"{period} {grade} 规格{int(spec)}：不同长度的吨均现金流必须一致")
+            rates[key] = rate
+        detail = key, int(length)
+        amounts[detail] = amounts.get(detail, 0) + tons
+    result = []
+    for (key, length), tons in amounts.items():
+        period, grade, spec = key
+        if key not in rates:
+            raise model.ModelInputError(f"{period} {grade} 规格{spec}：请在特殊规格保供表中填写吨均现金流")
+        result.append(dict(period=period, grade=grade, spec=spec, length=length,
+                           tons=round(tons, 6), cashflow=rates[key]))
+    return result
+
+
 def import_excel_rows(table: str, file_bytes: bytes) -> list[dict]:
     if load_workbook is None:
         raise model.ModelInputError(zh("\u5bfc\u5165\u5931\u8d25\uff1a\u672a\u5b89\u88c5 openpyxl \u4f9d\u8d56\u3002"))
     wb = load_workbook(BytesIO(file_bytes), data_only=True)
+    if table == "actual_output":
+        return import_actual_output(wb)
+    if table == "specials":
+        fields = dict(period="旬度", grade="牌号", spec="规格", length="长度", tons="吨位", cashflow="现金流")
+        rows = find_rows_in_workbook(wb, ["特殊规格保供需求"], list(fields.values()))
+        result = special_orders([{k: row.get(v) for k, v in fields.items()} for row in rows
+                                 if model.norm_text(row.get("旬度")) not in ("合计", "总计", "小计")])
+        if not result:
+            raise model.ModelInputError("未找到特殊规格保供明细，表头应为：旬度、牌号、规格、长度、吨位、现金流")
+        return result
 
     h_period = zh("\u65ec\u5ea6")
     h_line = zh("\u4ea7\u7ebf")
@@ -344,7 +431,7 @@ def import_excel_rows(table: str, file_bytes: bytes) -> list[dict]:
         rows = find_rows_in_workbook(wb, [zh("\u65ec\u5ea6\u8d44\u6e90\u8bf4\u660e")], [h_period])
         result = []
         for row in rows:
-            period = model.norm_text(row_value(row, [h_period])) or zh("\u4e0a\u65ec")
+            period = model.norm_text(row_value(row, [h_period]))
             total = row_value(row, [h_total_resource, h_total])
             if total in ("", None):
                 continue
@@ -531,7 +618,7 @@ def build_cashflow_summary(plan: list[dict], cashflow: dict[tuple[str, int], flo
         category = cashflow_category(grade)
         if category not in buckets:
             buckets[category] = {"tons": 0.0, "cash": 0.0, "missing": set()}
-        unit_cash = cashflow.get((grade, spec))
+        unit_cash = row.get("special_rate", cashflow.get((grade, spec)))
         buckets[category]["tons"] += tons
         total_tons += tons
         if unit_cash is None:
@@ -599,6 +686,8 @@ def solve_payload(payload: dict) -> dict:
     resources = []
     for row in clean_rows(payload.get("resources", [])):
         period = model.norm_text(row.get("period"))
+        if not period:
+            raise model.ModelInputError("旬度资源：请先选择旬度")
         total = model.tons_from_resource(row.get("total"), f"{period} 总资源量")
         foreign = model.tons_from_resource(resource_value(row, "foreign", foreign_by_period.get(period, 0.0)), f"{period} 外贸资源量")
         domestic = total - foreign
@@ -636,6 +725,8 @@ def solve_payload(payload: dict) -> dict:
         tons = to_float(row.get("tons"))
         if tons == 0:
             continue
+        if model.norm_grade(row.get("grade")) not in model.PRIORITY_GRADES:
+            raise model.ModelInputError("HRB500E及600兆帕需求表中存在其他牌号，请检查是否应填入特殊规格保供表")
         demands.append(model.DemandRow(model.norm_text(row.get("period")), model.norm_grade(row.get("grade")), to_int(row.get("spec")), model.tons_to_units(tons, "保供需求吨位") * model.UNIT_TONS))
 
     ratios = []
@@ -669,22 +760,37 @@ def solve_payload(payload: dict) -> dict:
     if not resources:
         raise model.ModelInputError("至少需要填写一行旬度资源")
 
+    specials = special_orders(payload.get("specials", []))
+    fixed = {}
+    for order in specials:
+        key = order["period"], order["grade"], order["spec"]
+        if sum(r.period == key[0] for r in resources) != 1:
+            raise model.ModelInputError(f"特殊规格保供 {key[0]}：请在旬度资源中填写且仅填写一行对应资源")
+        fixed[key] = fixed.get(key, 0) + order["tons"]
+    for key, tons in fixed.items():
+        demands.append(model.DemandRow(*key, round(tons, 6)))
+
     foreign_days = model.compute_foreign_days(foreign_rows, efficiency)
     all_plan = []
     all_checks = []
     for resource in resources:
+        rates = {(s["grade"], s["spec"]): s["cashflow"] for s in specials if s["period"] == resource.period}
         try:
-            plan, checks = model.solve_period(resource, calendar, foreign_days, efficiency, cashflow, demands, ratios, grade_ratios)
+            plan, checks = model.solve_period(resource, calendar, foreign_days, efficiency, cashflow | rates, demands, ratios, grade_ratios)
         except model.ModelInputError as exc:
             if not hasattr(exc, "diagnostics") and hasattr(model, "diagnose_period_input"):
                 exc.diagnostics = model.diagnose_period_input(resource, calendar, foreign_days, efficiency, demands, ratios, grade_ratios)
             raise
-        all_plan.extend(plan)
+        for row in normalize_plan_rows(plan):
+            key = row["牌号"], row["规格"]
+            if key in rates:
+                row["special_rate"] = rates[key]
+                row["类别"] = "特殊保供"
+            all_plan.append(row)
         all_checks.extend(checks)
-    all_plan = normalize_plan_rows(all_plan)
-    suggestions = model.build_suggestions(all_plan, forecasts)
+    suggestions = model.build_suggestions([row for row in all_plan if "special_rate" not in row], forecasts)
     cashflow_summary = build_cashflow_summary(all_plan, cashflow)
-    return {"plan": all_plan, "checks": all_checks, "suggestions": suggestions, "cashflow_summary": cashflow_summary}
+    return {"plan": all_plan, "specials": specials, "checks": all_checks, "suggestions": suggestions, "cashflow_summary": cashflow_summary}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -723,6 +829,8 @@ class Handler(BaseHTTPRequestHandler):
             content_type = "text/css; charset=utf-8"
         elif target.suffix == ".js":
             content_type = "application/javascript; charset=utf-8"
+        elif target.suffix == ".xlsx":
+            content_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         data = target.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", content_type)

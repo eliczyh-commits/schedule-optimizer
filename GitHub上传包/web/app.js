@@ -1,8 +1,8 @@
 ﻿const schemas = {
   resources: {
     mount: "resources",
-    columns: [["period", "旬度"], ["total", "总资源"], ["foreign", "外贸资源", true], ["domestic", "内贸资源", true], ["hrb500e", "HRB500E保供", true], ["six_hundred", "600兆帕保供", true], ["four_hundred", "400兆帕资源", true]],
-    blank: { period: "上旬", total: "", foreign: "", domestic: "", hrb500e: "", six_hundred: "", four_hundred: "" }
+    columns: [["period", "旬度"], ["total", "总资源"], ["foreign", "外贸资源", true], ["domestic", "内贸资源", true], ["hrb500e", "HRB500E保供", true], ["six_hundred", "600兆帕保供", true], ["four_hundred", "400兆帕资源", true], ["special", "其中特殊保供", true], ["regular", "常规可排量", true]],
+    blank: { period: "", total: "", foreign: "", domestic: "", hrb500e: "", six_hundred: "", four_hundred: "" }
   },
   calendar: {
     mount: "calendar",
@@ -23,6 +23,11 @@
     mount: "cashflow",
     columns: [["grade", "牌号"], ["spec", "规格"], ["cashflow", "现金流"]],
     blank: { grade: "", spec: "", cashflow: "" }
+  },
+  specials: {
+    mount: "specials",
+    columns: [["period", "旬度"], ["grade", "牌号"], ["spec", "规格"], ["length", "长度（mm）"], ["tons", "吨位（吨）"], ["cashflow", "现金流（元/吨）"]],
+    blank: { period: "", grade: "", spec: "", length: "", tons: "", cashflow: "" }
   },
   demands: {
     mount: "demands",
@@ -68,6 +73,7 @@
 };
 
 const state = Object.fromEntries(Object.keys(schemas).map((key) => [key, []]));
+let processingPlanEntered = false;
 const CONDITION_CONFIG_STORAGE = {
   base: "schedule_optimizer_base_config_v1",
   rules: "schedule_optimizer_rule_config_v1"
@@ -77,6 +83,7 @@ const defaultGradeRatios = [
   { grade: "HRB400", lower: 30, upper: 40 }
 ];
 const selectOptions = {
+  specials: { period: ["上旬", "中旬", "下旬"], grade: ["HRB400", "HRB400E"] },
   resources: {
     period: ["上旬", "中旬", "下旬"]
   },
@@ -193,6 +200,7 @@ function applyGroupTotals(rows, valueField, totalField) {
 function planTotalsByPeriodSpec(rows) {
   const totals = new Map();
   (rows || []).forEach((row) => {
+    if (row.special_rate != null) return;
     const grade = String(row["\u724c\u53f7"] ?? row.grade ?? "").trim();
     if (!["HRB400", "HRB400E"].includes(grade)) return;
     const period = row["\u65ec\u5ea6"] ?? row.period ?? "\u4e0a\u65ec";
@@ -207,6 +215,7 @@ function planTotalsByPeriodSpec(rows) {
 function planTotalsByGradeSpec(rows) {
   const totals = new Map();
   (rows || []).forEach((row) => {
+    if (row.special_rate != null) return;
     const period = row["旬度"] ?? row.period ?? "上旬";
     const grade = String(row["牌号"] ?? row.grade ?? "").trim();
     const spec = row["规格"] ?? row.spec ?? "";
@@ -274,7 +283,7 @@ function recalcProductionDemandPlan() {
     row.actual_demand_total = formatNumber(actualDemandTotal);
     const productionDemandGap = toNumber(row.factory_detail) + toNumber(row.processing_storage) + toNumber(row.stock) - toNumber(row.customer_demand_total);
     row.production_demand_gap = formatNumber(productionDemandGap);
-    const agreementDiscounted = toNumber(row.factory_detail) + toNumber(row.processing_storage) + toNumber(row.stock) - actualDemandTotal;
+    const agreementDiscounted = toNumber(row.factory_detail) + toNumber(row.processing_storage) + toNumber(row.stock) - actualDemandTotal - priorShortageTotal;
     const agreementBase = priorShortageTotal + agreementTotal;
     row.agreement_discounted = formatNumber(agreementDiscounted);
     row.agreement_discount = productionDemandGap < 0 && agreementBase ? formatNumber(agreementDiscounted / agreementBase) : "";
@@ -312,9 +321,75 @@ function setSolvingState(active) {
   button.textContent = button.dataset.originalText || "生成方案";
 }
 const lengthAllocationOverrides = new Map();
+const factoryUndoHistory = [];
+let pendingFactoryEdit = null;
+
+function factoryEditSnapshot() {
+  return {
+    rows: (state.production_adjustment || []).map((row) => ({ ...row })),
+    overrides: Array.from(lengthAllocationOverrides.entries()),
+    plan: adjustmentPlan.map((row) => ({ ...row }))
+  };
+}
+
+function updateFactoryUndoButton() {
+  const button = document.getElementById("undoFactoryDetail");
+  if (button) button.disabled = factoryUndoHistory.length === 0;
+}
+
+function clearFactoryUndoHistory() {
+  factoryUndoHistory.length = 0;
+  pendingFactoryEdit = null;
+  updateFactoryUndoButton();
+}
+
+function recordFactoryUndo(before) {
+  const after = factoryEditSnapshot();
+  if (JSON.stringify(before) === JSON.stringify(after)) return;
+  factoryUndoHistory.push(before);
+  if (factoryUndoHistory.length > 50) factoryUndoHistory.shift();
+  updateFactoryUndoButton();
+}
+
+function commitFactoryEdit(target) {
+  if (!pendingFactoryEdit || pendingFactoryEdit.element !== target) return;
+  recordFactoryUndo(pendingFactoryEdit.before);
+  pendingFactoryEdit = null;
+}
+
+function renderFactoryTablePreservingScroll() {
+  const previousWrap = document.querySelector("#productionAdjustment .production_adjustment-wrap");
+  const top = previousWrap?.scrollTop || 0;
+  const left = previousWrap?.scrollLeft || 0;
+  const pageY = window.scrollY;
+  renderEditableTable("production_adjustment");
+  const nextWrap = document.querySelector("#productionAdjustment .production_adjustment-wrap");
+  if (nextWrap) {
+    nextWrap.scrollTop = top;
+    nextWrap.scrollLeft = left;
+  }
+  window.scrollTo(window.scrollX, pageY);
+}
+
+function undoFactoryEdit() {
+  if (!factoryUndoHistory.length) return;
+  const before = factoryUndoHistory.pop();
+  state.production_adjustment = before.rows.map((row) => ({ ...row }));
+  adjustmentPlan = before.plan.map((row) => ({ ...row }));
+  lengthAllocationOverrides.clear();
+  before.overrides.forEach(([key, value]) => lengthAllocationOverrides.set(key, value));
+  pendingFactoryEdit = null;
+  renderFactoryTablePreservingScroll();
+  renderAdjustmentPlan();
+  updateFactoryUndoButton();
+  setStatus("已撤销产需平衡工作台的上一步操作");
+}
 
 function setStatus(text) {
-  document.getElementById("status").textContent = text;
+  const stale = lastResult.specialInput !== undefined && lastResult.specialInput !== JSON.stringify(state.specials);
+  document.getElementById("status").textContent = stale && !solveTimer && !text.startsWith("最优方案生成中")
+    ? [text, "特殊规格保供已变更，请重新生成方案"].filter(Boolean).join("。")
+    : text;
 }
 
 function readSavedConditionConfig(type) {
@@ -388,7 +463,7 @@ function renderConditionEntryStatus() {
     ["外贸排产", (state.foreign || []).some((row) => row.grade && row.spec !== "" && toNumber(row.tons) > 0)],
     ["保供需求", (state.demands || []).some((row) => row.grade && row.spec !== "" && toNumber(row.tons) > 0)],
     ["现金流", (state.cashflow || []).some((row) => row.grade && row.spec !== "" && row.cashflow !== "")],
-    ["代加工计划", (state.production_processing || []).some((row) => toNumber(row.processing_detail) !== 0)],
+    ["代加工计划", processingPlanEntered || (state.production_processing || []).some((row) => toNumber(row.processing_detail) !== 0)],
     ["库存明细", (state.production_inventory || []).some((row) => toNumber(row.stock) !== 0)]
   ];
   container.innerHTML = items.map(([label, ready]) => `
@@ -449,7 +524,7 @@ function formatDays(value) {
 function formatTons(value) {
   const number = toNumber(value);
   if (!Number.isFinite(number)) return "";
-  return formatNumber(number);
+  return String(Number(number.toFixed(6)));
 }
 
 function formatInteger(value) {
@@ -477,6 +552,7 @@ function percentInputValue(key, field, value) {
 }
 
 function inputDisplayValue(key, field, value) {
+  if (key === "production_adjustment" && field === "optimal_factory_total") return formatInteger(value);
   if (["ratios", "grade_ratios"].includes(key) && ["lower", "upper"].includes(field)) return percentInputValue(key, field, value);
   if (key === "production_adjustment" && field === "agreement_discount") {
     const number = Number(value);
@@ -506,12 +582,19 @@ function sumDemandByPeriod(period, predicate) {
 function recalcResources() {
   state.resources.forEach((row) => {
     const period = row.period ?? "";
+    if (!String(period).trim()) {
+      ["foreign", "domestic", "hrb500e", "six_hundred", "four_hundred", "special", "regular"].forEach((field) => { row[field] = ""; });
+      return;
+    }
     const total = toNumber(row.total);
     const foreign = sumForeignByPeriod(period);
     const hrb500e = sumDemandByPeriod(period, (grade) => grade === "HRB500E");
     const sixHundred = sumDemandByPeriod(period, (grade) => ["T63E/E/G", "T63/E/G"].includes(grade));
     const domestic = total - foreign;
     const fourHundred = domestic - hrb500e - sixHundred;
+    const special = sumBy(state.specials, r => r.period === period ? r.tons : 0);
+    row.special = formatTons(special);
+    row.regular = formatTons(fourHundred - special);
     row.foreign = formatNumber(foreign);
     row.hrb500e = formatNumber(hrb500e);
     row.six_hundred = formatNumber(sixHundred);
@@ -591,6 +674,7 @@ function productionSummaryValue(key, field) {
 
 function productionSummaryDisplayValue(key, field) {
   const value = productionSummaryValue(key, field);
+  if (key === "production_adjustment" && field === "optimal_factory_total") return formatInteger(value);
   if (key === "production_adjustment" && field === "agreement_discount") {
     return value === null ? "—" : Number(value).toFixed(2);
   }
@@ -684,6 +768,7 @@ function headerHtmlForTable(key, schema) {
 }
 
 function renderEditableTable(key) {
+  if (key === "specials") updateSpecialResources();
   if (key === "resources") recalcResources();
   if (key === "grade_ratios") syncGradeRatios();
   if (isProductionPlanTable(key)) recalcProductionDemandPlan();
@@ -711,7 +796,7 @@ function renderAllInputs() {
 }
 
 function updateResourceReadonlyCells(rowIndex) {
-  ["foreign", "domestic", "hrb500e", "six_hundred", "four_hundred"].forEach((field) => {
+  ["foreign", "domestic", "hrb500e", "six_hundred", "four_hundred", "special", "regular"].forEach((field) => {
     const input = document.querySelector(`input[data-table="resources"][data-row="${rowIndex}"][data-field="${field}"]`);
     if (input) input.value = state.resources[rowIndex]?.[field] ?? "";
   });
@@ -720,6 +805,32 @@ function updateResourceReadonlyCells(rowIndex) {
 function updateAllResourceReadonlyCells() {
   recalcResources();
   state.resources.forEach((_, index) => updateResourceReadonlyCells(index));
+}
+
+function updateSpecialResources() {
+  updateAllResourceReadonlyCells();
+  if (lastResult.specialInput !== undefined) {
+    setStatus(lastResult.specialInput === JSON.stringify(state.specials) ? "特殊规格保供与现有方案一致" : "");
+  }
+  const count = state.specials.length;
+  document.getElementById("specialTotal").textContent = count
+    ? `${count} 条 · ${formatTons(sumBy(state.specials, r => r.tons))} 吨` : "选填";
+}
+
+const SPECIAL_HEADERS = ["旬度", "牌号", "规格", "长度", "吨位", "现金流"];
+function lockedSpecialRows() {
+  return (lastResult.specials || []).map(r => ({
+    "旬度": r.period, "牌号": r.grade, "规格": r.spec, "长度（mm）": r.length,
+    "保供量（吨）": r.tons, "现金流（元/吨）": r.cashflow, "总现金流（元）": Math.round(r.cashflow * r.tons)
+  }));
+}
+
+function renderSpecialDetails() {
+  const rows = lockedSpecialRows();
+  document.getElementById("specialLocked").hidden = !rows.length;
+  if (!rows.length) return;
+  document.getElementById("lockedTotal").textContent = `合计 ${formatTons(sumBy(lastResult.specials, r => r.tons))} 吨`;
+  renderReadOnly("specialDetails", rows, Object.keys(rows[0]));
 }
 
 function updateGradeRatioReadonlyCells() {
@@ -841,20 +952,48 @@ function rowCashflow(row) {
   const spec = Number(row["规格"]);
   const grade = String(row["牌号"] ?? "").trim();
   const tons = toNumber(row["吨位"]);
-  return tons * unitCashflow(grade, spec);
+  return tons * (row.special_rate ?? unitCashflow(grade, spec));
 }
 
 function requiredDemandCashflowTotal() {
+  const orders = lastResult.specials ?? state.specials ?? [];
+  const rates = new Map(orders.filter(r => String(r.cashflow ?? "").trim())
+    .map(r => [specKey(r.period, r.grade, Number(r.spec)), toNumber(r.cashflow)]));
+  const fixed = sumBy(orders, r => r.tons * rates.get(specKey(r.period, r.grade, Number(r.spec))));
   return (state.demands || []).reduce((sum, row) => {
     const grade = String(row.grade ?? "").trim();
     if (!["HRB500E", "T63E/E/G", "T63/E/G"].includes(grade)) return sum;
     return sum + toNumber(row.tons) * unitCashflow(row.grade, row.spec);
-  }, 0);
+  }, fixed);
 }
 
-function forecastCashflowTotal() {
-  const fourHundredForecast = (state.forecast || []).reduce((sum, row) => sum + toNumber(row.tons) * unitCashflow(row.grade, row.spec), 0);
-  return fourHundredForecast + requiredDemandCashflowTotal();
+// A dashboard-only assumption, never included in the solver payload.
+let forecastPercent = 100;
+
+function forecastCashflowTotal(percent = 100) {
+  const fourHundredForecast = (state.production_customer_demand || []).reduce((sum, row) => {
+    if (!isFourHundredGrade(row.grade)) return sum;
+    const tons = sumFields(row, [
+      "suxichang", "shanghai", "nanjing", "yangzhou", "nantong",
+      "yangzhou_forecast", "nantong_forecast", "ningbo_forecast", "hangzhou_forecast", "direct_forecast"
+    ]);
+    return sum + tons * unitCashflow(row.grade, row.spec);
+  }, 0);
+  return fourHundredForecast * (percent / 100) + requiredDemandCashflowTotal();
+}
+
+function forecastCashflowWan() {
+  return formatInteger(forecastCashflowTotal(forecastPercent) / 10000);
+}
+
+function updateForecastPercent(event) {
+  const input = event.target;
+  if (input.id !== "forecastPercent") return;
+  if (input.validity.valid && Number.isFinite(input.valueAsNumber)) {
+    forecastPercent = input.valueAsNumber;
+    input.closest(".kpi-card").querySelector("strong").textContent = forecastCashflowWan();
+  }
+  if (event.type === "focusout") input.value = String(forecastPercent);
 }
 
 function productionAdjustedCashflowTotal() {
@@ -903,6 +1042,7 @@ function dashboardCardRowsForActiveTab() {
   const hrb500e = sumBy(resources, (row) => row.hrb500e);
   const sixHundred = sumBy(resources, (row) => row.six_hundred);
   const active = activeTabId();
+  if (active === "outputReview") return outputReview.render(adjustmentPlan);
   const resourceCards = [
     ["内贸资源（吨）", formatTons(totalDomestic), ""],
     ["400兆帕资源（吨）", formatTons(fourHundred), ""],
@@ -910,7 +1050,7 @@ function dashboardCardRowsForActiveTab() {
     ["600兆帕资源（吨）", formatTons(sixHundred), ""]
   ];
   const cashflowCards = (adjustedCashflow) => [
-    ["客户预报现金流（元）", formatInteger(forecastCashflowTotal()), "400预报 + 保供"],
+    ["客户预报现金流（万元）", forecastCashflowWan(), "", "forecast"],
     ["最优方案现金流（元）", formatInteger(planTotals(lastResult.plan || []).cash), ""],
     ["调整方案现金流（元）", formatInteger(adjustedCashflow), ""]
   ];
@@ -965,21 +1105,29 @@ function renderDashboard() {
     conditions: ["资源总量", "资源分项"],
     initialPlan: ["吨位", "现金流"],
     productionPlan: ["资源", "现金流"],
-    adjustedPlan: ["资源", "现金流"]
+    adjustedPlan: ["资源", "现金流"],
+    outputReview: ["内贸产量"]
   }[activeTabId()] || ["概览", "数据"];
   const columnCount = Math.max(...rows.map((cards) => cards.length), 1);
   container.innerHTML = rows.map((cards, rowIndex) => `
     <div class="dashboard-row" style="--kpi-count: ${columnCount}">
       <div class="dashboard-row-label">${rowLabels[rowIndex] || "数据"}</div>
-      ${cards.map(([label, value, meta], index) => `
+      ${cards.map(([label, value, meta, kind], index) => `
         <article class="kpi-card ${rowIndex === rows.length - 1 && index === cards.length - 1 ? "kpi-card-strong" : ""}" data-short-label="${label.replace(/（.*$/, "")}">
           <span>${label}</span>
           <strong>${value || "0"}</strong>
-          <em>${meta}</em>
+          ${kind === "forecast" ? `<label class="forecast-percent" title="仅修正常规400兆帕客户预报现金流，保供不变">
+            修正比例 <input id="forecastPercent" type="number" inputmode="decimal" aria-label="客户预报现金流修正比例（%）"
+              min="0" step="any" required value="${forecastPercent}"> %
+          </label>` : `<em>${meta}</em>`}
         </article>
       `).join("")}
     </div>
   `).join("");
+  if (activeTabId() === "outputReview") {
+    const gap = container.querySelector(".kpi-card-strong");
+    gap.classList.toggle("negative", gap.querySelector("strong").textContent.startsWith("-"));
+  }
   renderConditionEntryStatus();
   syncStickyOffsets();
 }
@@ -1021,9 +1169,9 @@ function splitTonsByWeights(totalTons, rows) {
   return balancedIntegerLengthAllocations(weightedRows, target, weightedRows.reduce((sum, row) => sum + row.tons, 0));
 }
 
-function syncAdjustmentPlanFromFactoryDetail() {
+function syncAdjustmentPlanFromFactoryDetail(referencePlan = adjustmentPlan) {
   const currentGroups = new Map();
-  adjustmentPlan.forEach((row) => {
+  referencePlan.forEach((row) => {
     const key = adjustmentKey(row);
     if (!currentGroups.has(key)) currentGroups.set(key, []);
     currentGroups.get(key).push(row);
@@ -1040,6 +1188,12 @@ function syncAdjustmentPlanFromFactoryDetail() {
   const next = [];
   initialGroups.forEach((initialRows, key) => {
     const sample = initialRows[0];
+    if (sample.special_rate != null) {
+      // Length orders are fixed. Keep the existing execution split, including fractional tons.
+      const fixedRows = currentGroups.get(key) || initialRows;
+      next.push(...fixedRows.map(row => ({ ...row })));
+      return;
+    }
     const grade = String(sample["牌号"] || "").trim();
     const target = ["HRB400", "HRB400E"].includes(grade)
       ? (factoryTotals.get(key) || 0)
@@ -1086,6 +1240,8 @@ function adjustmentGroupIndexes(key) {
 }
 
 function adjustmentTargetTons(key) {
+  const fixed = (lastResult.plan || []).filter(r => r.special_rate != null && adjustmentKey(r) === key);
+  if (fixed.length) return Number(sumBy(fixed, r => r["吨位"]).toFixed(6));
   const [period, grade] = key.split("|");
   if (["HRB400", "HRB400E"].includes(String(grade || "").trim())) {
     return Math.max(0, Math.round(factoryDetailTotalsByGradeSpec().get(key) || 0));
@@ -1096,10 +1252,10 @@ function adjustmentTargetTons(key) {
 function splitAdjustmentRow(index) {
   const row = adjustmentPlan[index];
   if (!row) return;
-  const total = Math.max(0, Math.round(toNumber(row["吨位"])));
+  const total = row.special_rate != null ? toNumber(row["吨位"]) : Math.max(0, Math.round(toNumber(row["吨位"])));
   const secondTons = Math.floor(total / 2);
   const firstTons = total - secondTons;
-  row["吨位"] = formatTons(firstTons);
+  row["吨位"] = String(Number(firstTons.toFixed(6)));
   adjustmentPlan.splice(index + 1, 0, {
     ...row,
     "吨位": formatTons(secondTons)
@@ -1116,13 +1272,15 @@ function rebalanceAdjustmentGroup(changedIndex, requestedTons) {
   const indexes = adjustmentGroupIndexes(key);
   if (indexes.length < 2) return;
   const target = adjustmentTargetTons(key);
-  const changedTons = Math.min(target, Math.max(0, Math.round(toNumber(requestedTons))));
+  const special = row.special_rate != null;
+  const changedTons = Math.min(target, Math.max(0, special ? Number(toNumber(requestedTons).toFixed(6)) : Math.round(toNumber(requestedTons))));
   const otherIndexes = indexes.filter((index) => index !== changedIndex);
   const otherRows = otherIndexes.map((index) => adjustmentPlan[index]);
-  const allocated = splitTonsByWeights(target - changedTons, otherRows);
-  row["吨位"] = formatTons(changedTons);
+  const scale = special ? 1e6 : 1;
+  const allocated = splitTonsByWeights((target - changedTons) * scale, otherRows).map(t => t / scale);
+  row["吨位"] = String(changedTons);
   otherIndexes.forEach((index, position) => {
-    adjustmentPlan[index]["吨位"] = formatTons(allocated[position] || 0);
+    adjustmentPlan[index]["吨位"] = String(allocated[position] || 0);
   });
   selectedAdjustmentKey = key;
   renderAdjustmentPlan();
@@ -1134,11 +1292,11 @@ function removeAdjustmentSplitRow(index) {
   const key = adjustmentKey(row);
   const indexes = adjustmentGroupIndexes(key);
   if (indexes.length < 2) return;
-  const returnedTons = Math.max(0, Math.round(toNumber(row["吨位"])));
+  const returnedTons = Math.max(0, toNumber(row["吨位"]));
   const receiverIndex = indexes.find((item) => item !== index);
   adjustmentPlan.splice(index, 1);
   const adjustedReceiverIndex = receiverIndex > index ? receiverIndex - 1 : receiverIndex;
-  adjustmentPlan[adjustedReceiverIndex]["吨位"] = formatTons(toNumber(adjustmentPlan[adjustedReceiverIndex]["吨位"]) + returnedTons);
+  adjustmentPlan[adjustedReceiverIndex]["吨位"] = String(Number((toNumber(adjustmentPlan[adjustedReceiverIndex]["吨位"]) + returnedTons).toFixed(6)));
   selectedAdjustmentKey = key;
   renderAdjustmentPlan();
   setStatus("已撤销该拆分行，吨位已归回同组方案");
@@ -1155,34 +1313,59 @@ function productionAdjustmentMetrics(period, grade, spec) {
   return { gap, discount: agreementBase ? discounted / agreementBase : null };
 }
 
-function adjustmentLineUsageRows() {
-  const foreignDays = foreignDaysByPeriodLine();
-  const domesticDays = new Map();
-  const lineKeys = new Set();
-  state.calendar.forEach((row) => {
-    if (row.period && row.line) lineKeys.add(`${row.period}|${row.line}`);
-  });
-  adjustmentPlan.forEach((row) => {
-    const period = row["旬度"] ?? "";
-    const line = row["生产条线"] ?? "";
+function adjustmentCapacity() {
+  const lines = new Map();
+  const warnings = new Set();
+  const problems = [];
+  function getLine(period, line) {
     const key = `${period}|${line}`;
-    if (period && line) lineKeys.add(key);
-    const daily = dailyFor(line, row["牌号"], row["规格"]);
-    if (!daily) return;
-    domesticDays.set(key, (domesticDays.get(key) || 0) + toNumber(row["吨位"]) / daily);
-  });
-  return Array.from(lineKeys).filter(Boolean).map((key) => {
-    const [period, line] = key.split("|");
-    const calendar = calendarDays(period, line);
-    const foreign = foreignDays.get(key) || 0;
-    const available = Math.max(0, calendar - foreign);
-    const used = domesticDays.get(key) || 0;
-    const diff = available - used;
-    return { period, line, calendar, foreign, available, used, diff };
-  }).sort((a, b) => String(a.period).localeCompare(String(b.period)) || String(a.line).localeCompare(String(b.line)));
+    if (!lines.has(key)) lines.set(key, { period, line, calendar: null, foreign: 0, used: 0, missing: new Set() });
+    return lines.get(key);
+  }
+  for (const { period, line, days } of state.calendar) {
+    if (!period || !line || !String(days ?? "").trim()) continue;
+    getLine(period, line).calendar = toNumber(days);
+  }
+  function addOrder(period, line, grade, spec, tons, field) {
+    if (toNumber(tons) <= 0) return;
+    const product = `${period || "未选旬度"} ${field === "foreign" ? "外贸 " : ""}${grade} Φ${spec}`;
+    if (!period || !line) {
+      warnings.add(`${product}（${formatTons(tons)} 吨）${!line ? "未分配产线" : "缺少旬度"}`);
+      return;
+    }
+    const row = getLine(period, line);
+    const daily = dailyFor(line, grade, spec);
+    if (daily <= 0) {
+      row.missing.add(field);
+      warnings.add(`${product} ${line} 缺少日产量`);
+      return;
+    }
+    row[field] += toNumber(tons) / daily;
+  }
+  state.foreign.forEach(r => addOrder(r.period, r.line, r.grade, r.spec, r.tons, "foreign"));
+  adjustmentPlan.forEach(r => addOrder(r["旬度"], r["生产条线"], r["牌号"], r["规格"], r["吨位"], "used"));
+  const rows = Array.from(lines.values());
+  for (const row of rows) {
+    const name = `${row.period} ${row.line}`;
+    if (row.calendar === null) warnings.add(`${name} 未填生产天数`);
+    row.available = row.calendar === null || row.missing.has("foreign") ? null : row.calendar - row.foreign;
+    if (row.missing.has("used")) row.used = null;
+    if (row.available === null || row.used === null) {
+      row.diff = null;
+      row.status = row.missing.size ? "缺少日产量" : "未填生产天数";
+      continue;
+    }
+    const diff = row.available - row.used;
+    row.diff = Math.abs(diff) < DAY_TOLERANCE ? 0 : diff;
+    row.status = row.diff < 0 ? `超出 ${formatDays(-row.diff)} 天`
+      : row.diff > 0 ? `剩余 ${formatDays(row.diff)} 天` : "刚好排满";
+    if (row.diff < 0) problems.push(`${name} ${row.status}`);
+  }
+  return { rows, warnings: [...warnings], problems: [...warnings, ...problems] };
 }
 
-function renderAdjustmentValidation() {
+function renderAdjustmentValidation(capacity = adjustmentCapacity()) {
+  window.renderWorkbenchCapacity?.(capacity);
   const container = document.getElementById("adjustmentValidation");
   if (!container) return;
   const resourceTotal = sumBy(state.resources || [], (row) => row.domestic);
@@ -1191,12 +1374,11 @@ function renderAdjustmentValidation() {
   const normalizedResourceDiff = Math.abs(resourceDiff) < NUMERIC_EPS ? 0 : resourceDiff;
   const resourceTone = normalizedResourceDiff === 0 ? "good" : normalizedResourceDiff > 0 ? "danger" : "warn";
   const resourceText = normalizedResourceDiff === 0 ? "刚好排满" : normalizedResourceDiff > 0 ? `超出 ${formatTons(normalizedResourceDiff)} 吨` : `剩余 ${formatTons(Math.abs(normalizedResourceDiff))} 吨`;
-  const lineRows = adjustmentLineUsageRows();
+  const lineRows = capacity.rows;
   const lineBody = lineRows.map((row) => {
-    const normalizedDiff = Math.abs(row.diff) < DAY_TOLERANCE ? 0 : row.diff;
-    const tone = normalizedDiff < 0 ? "danger" : row.used > 0 ? "good" : "";
-    const diffText = normalizedDiff < 0 ? `超 ${formatDays(Math.abs(normalizedDiff))}` : formatDays(normalizedDiff);
-    return `<tr class="${tone}"><td>${escapeText(row.period)}</td><td>${escapeText(row.line)}</td><td>${formatDays(row.available)}</td><td>${formatDays(row.used)}</td><td>${diffText}</td></tr>`;
+    const tone = row.diff === null || row.diff < 0 ? "danger" : row.diff > 0 ? "good" : "";
+    const diffText = row.diff === null ? row.status : row.diff < 0 ? `超 ${formatDays(-row.diff)}` : formatDays(row.diff);
+    return `<tr class="${tone}"><td>${escapeText(row.period)}</td><td>${escapeText(row.line)}</td><td>${row.available === null ? "—" : formatDays(row.available)}</td><td>${row.used === null ? "—" : formatDays(row.used)}</td><td>${diffText}</td></tr>`;
   }).join("");
   const table = lineRows.length
     ? `<div class="table-wrap validation-table-wrap"><table><thead><tr><th>旬度</th><th>产线</th><th>可用天数</th><th>占用天数</th><th>剩余</th></tr></thead><tbody>${lineBody}</tbody></table></div>`
@@ -1208,6 +1390,7 @@ function renderAdjustmentValidation() {
       <div class="validation-card ${resourceTone}"><span>资源差额</span><strong>${resourceText}</strong><em>调整方案 - 内贸资源</em></div>
     </div>
     ${table}
+    ${capacity.warnings.length ? `<p class="capacity-warning">${escapeText(capacity.warnings.join("；"))}</p>` : ""}
     <p class="validation-note">可用天数 = 生产日历天数 - 外贸占用天数；占用天数按调整方案吨位 / 对应日产量计算。</p>
   `;
 }
@@ -1221,6 +1404,20 @@ function renderAdjustmentInsight() {
   }
   if (!selectedAdjustmentKey || !groups.has(selectedAdjustmentKey)) selectedAdjustmentKey = Array.from(groups.keys())[0];
   const group = groups.get(selectedAdjustmentKey);
+  const orders = (lastResult.specials || []).filter(r => specKey(r.period, r.grade, r.spec) === selectedAdjustmentKey);
+  if (orders.length) {
+    const lines = Array.from(group.lines, ([line, tons]) => `${line} ${formatTons(tons)}吨`).join("、");
+    container.innerHTML = `
+      <div class="adjustment-insight-title"><span>特殊保供</span><strong>${group.period} ${group.grade} ${group.spec}规格</strong></div>
+      <div class="adjustment-insight-metrics">
+        ${orders.map(r => `<span class="insight-chip">${r.length} mm <b>${r.tons} 吨</b></span>`).join("")}
+        <span class="insight-chip">锁定合计 <b>${formatTons(group.tons)} 吨</b></span>
+        <span class="insight-chip">吨均现金流 <b>${orders[0].cashflow} 元/吨</b></span>
+        <span class="insight-chip">现金流 <b>${formatInteger(group.cash)} 元</b></span>
+        <span class="insight-chip wide">产线 <b>${escapeText(lines || "未分配")}</b></span>
+      </div>`;
+    return;
+  }
   const forecast = forecastTotal(group.period, group.grade, group.spec);
   const initial = (lastResult.plan || []).reduce((sum, row) => adjustmentKey(row) === selectedAdjustmentKey ? sum + toNumber(row["吨位"]) : sum, 0);
   const productionMetrics = productionAdjustmentMetrics(group.period, group.grade, group.spec);
@@ -1247,7 +1444,7 @@ function renderAdjustmentInsight() {
 
 function renderPlanWithSummary(containerId, rows) {
   const container = document.getElementById(containerId);
-  const body = orderedPlanRows(rows || []).map((row) => `<tr>${PLAN_HEADERS.map((header) => `<td>${row[header] ?? ""}</td>`).join("")}</tr>`).join("");
+  const body = orderedPlanRows(rows || []).map((row) => `<tr>${PLAN_HEADERS.map((header) => `<td>${row[header] ?? ""}${header === "规格" && row.special_rate != null ? " · 特殊保供" : ""}</td>`).join("")}</tr>`).join("");
   const totals = planTotals(rows || []);
   const foot = `<tfoot><tr class="total-row"><td colspan="3">合计</td><td>${formatTons(totals.tons)}</td><td>总现金流：${formatInteger(totals.cash)}</td></tr></tfoot>`;
   container.innerHTML = `<div class="table-wrap sticky-table-wrap ${containerId === "plan" ? "initial-plan-wrap" : ""}"><table><thead><tr>${PLAN_HEADERS.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${body}</tbody>${foot}</table></div>`;
@@ -1274,45 +1471,6 @@ function dailyFor(line, grade, spec) {
     if (matches) return toNumber(row.daily);
   }
   return 0;
-}
-
-function foreignDaysByPeriodLine() {
-  const days = new Map();
-  state.foreign.forEach((row) => {
-    const daily = dailyFor(row.line, row.grade, row.spec);
-    const key = `${row.period}|${row.line}`;
-    days.set(key, (days.get(key) || 0) + (daily ? toNumber(row.tons) / daily : 0));
-  });
-  return days;
-}
-
-function calendarDays(period, line) {
-  const item = state.calendar.find((row) => String(row.period ?? "") === String(period ?? "") && String(row.line ?? "") === String(line ?? ""));
-  return item ? toNumber(item.days) : 0;
-}
-
-function evaluateAdjustmentPlan() {
-  const foreignDays = foreignDaysByPeriodLine();
-  const used = new Map();
-  const problems = [];
-  adjustmentPlan.forEach((row, index) => {
-    const daily = dailyFor(row["\u751f\u4ea7\u6761\u7ebf"], row["\u724c\u53f7"], row["\u89c4\u683c"]);
-    if (!daily && toNumber(row["\u5428\u4f4d"]) > 0) {
-      problems.push(`\u7b2c${index + 1}\u884c\u7f3a\u5c11\u65e5\u4ea7\u91cf`);
-      return;
-    }
-    const key = `${row["\u65ec\u5ea6"]}|${row["\u751f\u4ea7\u6761\u7ebf"]}`;
-    used.set(key, (used.get(key) || 0) + toNumber(row["\u5428\u4f4d"]) / daily);
-  });
-  used.forEach((domesticDays, key) => {
-    const [period, line] = key.split("|");
-    const total = (foreignDays.get(key) || 0) + domesticDays;
-    const capacity = calendarDays(period, line);
-    if (!capacity) problems.push(`${period}-${line}\u672a\u586b\u751f\u4ea7\u5929\u6570`);
-    const overrun = total - capacity;
-    if (capacity && overrun >= DAY_TOLERANCE) problems.push(`${period}-${line}\u8d85\u51fa${formatDays(overrun)}\u5929`);
-  });
-  return { ok: problems.length === 0, problems };
 }
 
 function forecastTotal(period, grade, spec) {
@@ -1421,10 +1579,28 @@ function productionLengthAllocationMap() {
     if (!groupedRows.has(key)) groupedRows.set(key, []);
     groupedRows.get(key).push(row);
   });
+  const periodGroups = new Map();
+  groupedRows.forEach((rows, key) => {
+    const period = rows[0].period;
+    if (!periodGroups.has(period)) periodGroups.set(period, []);
+    periodGroups.get(period).push({ key, tons: initialTotals.get(key) || 0 });
+  });
+  const roundedGroupTotals = new Map();
+  periodGroups.forEach((groups, period) => {
+    const exactTotal = groups.reduce((sum, group) => sum + group.tons, 0);
+    const resourceRows = (state.resources || []).filter((row) => String(row.period || "") === String(period));
+    const resourceTons = sumBy(resourceRows, (row) => row.regular ?? row.four_hundred);
+    const roundedTotal = Math.round(exactTotal);
+    const target = resourceRows.length && Math.abs(resourceTons - exactTotal) < 0.01
+      ? Math.min(roundedTotal, Math.floor(resourceTons + NUMERIC_EPS))
+      : roundedTotal;
+    const allocations = balancedIntegerLengthAllocations(groups, target, exactTotal);
+    groups.forEach((group, index) => roundedGroupTotals.set(group.key, allocations[index] || 0));
+  });
   const result = new Map();
   groupedRows.forEach((rows, key) => {
     const forecastTotal = rows.reduce((sum, row) => sum + toNumber(row.tons), 0);
-    const automatic = balancedIntegerLengthAllocations(rows, initialTotals.get(key) || 0, forecastTotal);
+    const automatic = balancedIntegerLengthAllocations(rows, roundedGroupTotals.get(key) || 0, forecastTotal);
     rows.forEach((row, index) => {
       const rowKey = lengthKey(row.period, row.grade, row.spec, row.length);
       const tons = lengthAllocationOverrides.has(rowKey)
@@ -1569,7 +1745,7 @@ function renderAdjustmentDemandSummary() {
 }
 function renderAdjustmentSpecRatios() {
   const specTotals = new Map();
-  const fourHundredRows = adjustmentPlan.filter((row) => isFourHundredGrade(row["牌号"]));
+  const fourHundredRows = adjustmentPlan.filter((row) => isFourHundredGrade(row["牌号"]) && row.special_rate == null);
   const fourHundredTons = fourHundredRows.reduce((sum, row) => sum + toNumber(row["吨位"]), 0);
   fourHundredRows.forEach((row) => {
     const spec = row["规格"];
@@ -1609,7 +1785,7 @@ function renderAdjustmentPlan() {
     const selectedClass = selectedAdjustmentKey === key ? " class=\"selected-row\"" : "";
     const lineOptions = lines.map((line) => `<option value="${escapeAttr(line)}" ${String(row["生产条线"]) === line ? "selected" : ""}>${line}</option>`).join("");
     const forecast = forecastTotal(row["旬度"], row["牌号"], row["规格"]);
-    const forecastText = forecast ? formatTons(forecast) : "未报";
+    const forecastText = row.special_rate != null ? "特殊保供" : forecast ? formatTons(forecast) : "未报";
     const tonsInput = groupCount > 1
       ? `<input class="split-tons-input" data-adjust-row="${index}" data-adjust-tons-row="${index}" value="${escapeAttr(row["吨位"])}" title="修改后，同组其他行会自动补足，总吨位保持 ${formatTons(adjustmentTargetTons(key))} 吨">`
       : `<input class="readonly" readonly aria-readonly="true" title="点击拆分后可分配到多条产线" value="${escapeAttr(row["吨位"])}">`;
@@ -1619,8 +1795,8 @@ function renderAdjustmentPlan() {
     return `<tr${selectedClass} data-adjust-key="${escapeAttr(key)}"><td>${row["旬度"] ?? ""}</td><td>${row["牌号"] ?? ""}</td><td>${row["规格"] ?? ""}</td><td>${tonsInput}</td><td><select data-adjust-row="${index}" data-adjust-field="生产条线"><option value=""></option>${lineOptions}</select></td><td><span class="forecast-pill">${forecastText}</span></td><td class="plan-row-actions"><button class="icon-text-button" type="button" data-split-adjust-row="${index}" title="将本行吨位拆分到另一条产线">拆分</button>${removeButton}</td></tr>`;
   }).join("");
   const totals = planTotals(adjustmentPlan);
-  const evaluation = evaluateAdjustmentPlan();
-  const status = evaluation.ok ? "可以排入产线" : `不可排：${evaluation.problems.join("；")}`;
+  const capacity = adjustmentCapacity();
+  const status = capacity.problems.length ? `不可排：${escapeText(capacity.problems.join("；"))}` : "可以排入产线";
   const splitFoot = `<tfoot><tr class="total-row"><td colspan="3">合计</td><td>${formatTons(totals.tons)}</td><td colspan="3">总现金流 ${formatInteger(totals.cash)}；${status}</td></tr></tfoot>`;
   container.innerHTML = `<div class="execution-split-note">同一牌号规格需要安排到多条产线时，点击“拆分”；修改其中一行吨位后，同组其余行会自动补足。</div><div class="table-wrap sticky-table-wrap adjustment-plan-wrap"><table><thead><tr>${[...PLAN_HEADERS, "客户预报参考", "操作"].map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${body}</tbody>${splitFoot}</table></div>`;
   const nextWrap = container.querySelector(".adjustment-plan-wrap");
@@ -1632,11 +1808,13 @@ function renderAdjustmentPlan() {
   renderAdjustmentSpecRatios();
   renderAdjustmentInsight();
   renderDashboard();
-  renderAdjustmentValidation();
+  renderAdjustmentValidation(capacity);
 }
 function copyInitialToAdjustment() {
+  renderSpecialDetails();
   selectedAdjustmentKey = "";
   lengthAllocationOverrides.clear();
+  clearFactoryUndoHistory();
   adjustmentPlan = [];
   syncProductionAdjustmentPeriodsFromPlan();
   recalcProductionDemandPlan();
@@ -1648,6 +1826,7 @@ function copyInitialToAdjustment() {
 }
 function displayCellValue(header, value, row = {}) {
   const label = String(header);
+  if (label === "现金流（元/吨）") return formatNumber(value);
   if (label === "数值" && row["校验项"] === "产线生产天数") return formatDays(toNumber(value));
   if (label.includes("现金流")) return formatInteger(toNumber(value));
   if (label.includes("吨")) return formatTons(value);
@@ -1661,6 +1840,7 @@ function renderReadOnly(containerId, rows, headers) {
 }
 
 function clearResults() {
+  document.getElementById("specialLocked").hidden = true;
   ["plan", "checks", "diagnostics", "cashflowSummary", "adjustmentPlan", "adjustmentDemandSummary", "adjustmentSpecRatios", "adjustmentInsight", "adjustmentValidation"].forEach((id) => {
     const node = document.getElementById(id);
     if (node) node.innerHTML = "";
@@ -1689,6 +1869,14 @@ async function loadDefaults() {
     return;
   }
   lengthAllocationOverrides.clear();
+  clearFactoryUndoHistory();
+  processingPlanEntered = false;
+  forecastPercent = 100;
+  window.outputReview?.reset();
+  lastResult = { plan: [], cashflow_summary: [] };
+  adjustmentPlan = [];
+  selectedAdjustmentKey = "";
+  clearResults();
   normalizeDefaults(data);
   restoreSavedConditionConfigs();
   renderAllInputs();
@@ -1697,6 +1885,7 @@ async function loadDefaults() {
 
 async function solve() {
   recalcResources();
+  const specialInput = JSON.stringify(state.specials);
   const errorBox = document.getElementById("errorBox");
   errorBox.classList.add("hidden");
   clearResults();
@@ -1718,6 +1907,7 @@ async function solve() {
       adjustmentPlan = [];
       selectedAdjustmentKey = "";
       lengthAllocationOverrides.clear();
+      clearFactoryUndoHistory();
       renderDashboard();
       renderAdjustmentValidation();
       renderAdjustmentInsight();
@@ -1725,6 +1915,7 @@ async function solve() {
       return;
     }
     lastResult = data;
+    lastResult.specialInput = specialInput;
     renderPlanWithSummary("plan", data.plan || []);
     copyInitialToAdjustment();
     renderReadOnly("cashflowSummary", data.cashflow_summary || [], ["分类", "吨位", "现金流", "说明"]);
@@ -1739,6 +1930,7 @@ async function solve() {
     setStatus("生成失败");
   } finally {
     setSolvingState(false);
+    if (lastResult.specialInput !== undefined && specialInput !== JSON.stringify(state.specials)) setStatus("");
   }
 }
 
@@ -1753,14 +1945,22 @@ async function importExcel(table, file) {
     alert(data.error || "导入失败");
     return;
   }
+  const factoryBefore = table === "production_adjustment" ? factoryEditSnapshot() : null;
   state[table] = data.rows || [];
+  if (table === "specials") document.getElementById("specials").closest(".panel").classList.remove("collapsed");
+  if (table === "production_processing") processingPlanEntered = true;
   markConditionConfigDirty(table);
   if (table === "demands") state[table] = state[table].filter((row) => toNumber(row.tons) !== 0);
   if (isProductionPlanTable(table)) recalcProductionDemandPlan();
+  if (factoryBefore) {
+    syncAdjustmentPlanFromFactoryDetail();
+    recordFactoryUndo(factoryBefore);
+  }
   if (table === "ratios") {
     state[table] = state[table].map((row) => ({ ...row, lower: percentInputValue("ratios", "lower", row.lower), upper: percentInputValue("ratios", "upper", row.upper) }));
   }
   renderEditableTable(table);
+  if (factoryBefore) renderAdjustmentPlan();
   if (["production_customer_demand", "production_processing", "production_inventory"].includes(table)) renderEditableTable("production_adjustment");
   if (["foreign", "demands"].includes(table)) renderEditableTable("resources");
   if (["cashflow", "forecast", "production_customer_demand"].includes(table)) {
@@ -1788,6 +1988,7 @@ function rowsFromRenderedTable(containerId) {
 }
 
 async function exportExcel(rows, headers, filename, sheetName) {
+  if (headers === PLAN_HEADERS && rows.some(row => row.special_rate != null)) headers = [...headers, "类别"];
   if (!rows || !rows.length) {
     alert("\u6ca1\u6709\u53ef\u5bfc\u51fa\u7684\u6570\u636e\uff0c\u8bf7\u5148\u751f\u6210\u65b9\u6848\u3002");
     return;
@@ -1814,6 +2015,27 @@ async function exportExcel(rows, headers, filename, sheetName) {
   URL.revokeObjectURL(url);
 }
 
+function productionAdjustmentExportRows() {
+  recalcProductionDemandPlan();
+  const key = "production_adjustment";
+  const columns = schemas[key].columns;
+  const rows = state[key] || [];
+  const exported = rows.map((row, index) => Object.fromEntries(columns.map(([field, label]) => {
+    if (isMergedProductionField(key, field) && !isProductionGroupStart(rows, index)) return [label, ""];
+    if (field === "agreement_discount" && toNumber(row.production_demand_gap) >= 0) return [label, ""];
+    const value = row[field];
+    if (value === "" || value === null || value === undefined) return [label, ""];
+    return [label, ["period", "grade"].includes(field) ? String(value) : (Number.isFinite(Number(value)) ? Number(value) : String(value))];
+  })));
+  const total = Object.fromEntries(columns.map(([field, label], index) => {
+    if (index === 0) return [label, "\u5408\u8ba1"];
+    if (["period", "spec", "grade", "length"].includes(field)) return [label, ""];
+    const value = productionSummaryValue(key, field);
+    return [label, value === null ? "" : value];
+  }));
+  return [...exported, total];
+}
+
 function updateField(target, eventType = "input") {
   if (!target.matches("input[data-table], select[data-table]") || target.readOnly) return;
   const table = target.dataset.table;
@@ -1823,6 +2045,11 @@ function updateField(target, eventType = "input") {
     ? Math.round(toNumber(target.value))
     : target.value;
   state[table][row][field] = nextValue;
+  if (table === "specials") {
+    updateSpecialResources();
+    renderDashboard();
+  }
+  if (table === "production_processing" && !["period", "spec", "grade", "length"].includes(field)) processingPlanEntered = true;
   markConditionConfigDirty(table);
   if (table === "production_adjustment" && field === "factory_detail") {
     lengthAllocationOverrides.set(productionRowKey(state[table][row]), nextValue);
@@ -1833,7 +2060,8 @@ function updateField(target, eventType = "input") {
     if (["production_customer_demand", "production_processing", "production_inventory"].includes(table)) updateProductionReadonlyCells("production_adjustment");
     if (table === "production_customer_demand") refreshProductionDependentViews();
     if (table === "production_adjustment" && field === "factory_detail") {
-      syncAdjustmentPlanFromFactoryDetail();
+      // Keep the original split weights while the user clears and retypes a quantity.
+      syncAdjustmentPlanFromFactoryDetail(pendingFactoryEdit?.before.plan);
       renderAdjustmentPlan();
     } else if (table === "production_adjustment") {
       renderAdjustmentInsight();
@@ -1868,13 +2096,21 @@ function updateField(target, eventType = "input") {
   renderConditionEntryStatus();
 }
 
+document.addEventListener("focusin", (event) => {
+  const target = event.target;
+  if (target.matches('input[data-table="production_adjustment"][data-field="factory_detail"]')) {
+    pendingFactoryEdit = { element: target, before: factoryEditSnapshot() };
+  }
+});
 document.addEventListener("input", (event) => updateField(event.target, "input"));
 document.addEventListener("change", (event) => updateField(event.target, "change"));
+document.addEventListener("change", (event) => commitFactoryEdit(event.target));
 document.addEventListener("focusout", (event) => {
   const target = event.target;
   if (!target.matches('input[data-table="production_adjustment"][data-field="factory_detail"]')) return;
   const row = Number(target.dataset.row);
   target.value = String(Math.round(toNumber(state.production_adjustment[row]?.factory_detail)));
+  commitFactoryEdit(target);
 });
 
 document.addEventListener("input", (event) => {
@@ -1956,22 +2192,37 @@ document.addEventListener("click", (event) => {
   }
   if (target.dataset.add) {
     const key = target.dataset.add;
+    if (key === "specials") target.closest(".panel").classList.remove("collapsed");
+    const factoryBefore = key === "production_adjustment" ? factoryEditSnapshot() : null;
     state[key].push({ ...schemas[key].blank });
     markConditionConfigDirty(key);
     if (isProductionPlanTable(key)) recalcProductionDemandPlan();
-    renderEditableTable(key);
+    if (factoryBefore) syncAdjustmentPlanFromFactoryDetail();
+    if (factoryBefore) renderFactoryTablePreservingScroll(); else renderEditableTable(key);
+    if (factoryBefore) {
+      renderAdjustmentPlan();
+      recordFactoryUndo(factoryBefore);
+    }
     if (["production_customer_demand", "production_processing", "production_inventory"].includes(key)) renderEditableTable("production_adjustment");
     if (key === "production_customer_demand") refreshProductionDependentViews();
   }
   if (target.dataset.clear) {
     const key = target.dataset.clear;
+    const factoryBefore = key === "production_adjustment" ? factoryEditSnapshot() : null;
+    if (factoryBefore) lengthAllocationOverrides.clear();
     state[key] = isProductionPlanTable(key) ? createProductionTemplateRows(key) : key === "grade_ratios" ? defaultGradeRatios.map((row) => ({ ...row })) : key === "resources" ? [{ ...schemas[key].blank }] : key === "calendar" ? defaultCalendarRows() : [];
+    if (key === "production_processing") processingPlanEntered = false;
     markConditionConfigDirty(key);
     if (key === "resources") recalcResources();
     if (["foreign", "demands"].includes(key)) renderEditableTable("resources");
     if (key === "grade_ratios") syncGradeRatios();
     if (isProductionPlanTable(key)) recalcProductionDemandPlan();
-    renderEditableTable(key);
+    if (factoryBefore) syncAdjustmentPlanFromFactoryDetail();
+    if (factoryBefore) renderFactoryTablePreservingScroll(); else renderEditableTable(key);
+    if (factoryBefore) {
+      renderAdjustmentPlan();
+      recordFactoryUndo(factoryBefore);
+    }
     if (["production_customer_demand", "production_processing", "production_inventory"].includes(key)) renderEditableTable("production_adjustment");
     if (key === "production_customer_demand") refreshProductionDependentViews();
     renderDashboard();
@@ -1980,10 +2231,16 @@ document.addEventListener("click", (event) => {
   }
   if (target.dataset.remove) {
     const key = target.dataset.remove;
+    const factoryBefore = key === "production_adjustment" ? factoryEditSnapshot() : null;
     state[key].splice(Number(target.dataset.row), 1);
     markConditionConfigDirty(key);
     if (isProductionPlanTable(key)) recalcProductionDemandPlan();
-    renderEditableTable(key);
+    if (factoryBefore) syncAdjustmentPlanFromFactoryDetail();
+    if (factoryBefore) renderFactoryTablePreservingScroll(); else renderEditableTable(key);
+    if (factoryBefore) {
+      renderAdjustmentPlan();
+      recordFactoryUndo(factoryBefore);
+    }
     if (["production_customer_demand", "production_processing", "production_inventory"].includes(key)) renderEditableTable("production_adjustment");
     if (["foreign", "demands"].includes(key)) renderEditableTable("resources");
     if (key === "production_customer_demand") refreshProductionDependentViews();
@@ -2015,7 +2272,16 @@ document.getElementById("excelImport").addEventListener("change", (event) => {
 });
 
 document.getElementById("loadDefaults").addEventListener("click", loadDefaults);
+document.getElementById("specialTemplate").addEventListener("click", () =>
+  exportExcel([{}], SPECIAL_HEADERS, "特殊规格保供需求.xlsx", "特殊规格保供需求"));
+document.getElementById("exportSpecial").addEventListener("click", () => {
+  const rows = lockedSpecialRows();
+  if (rows.length) exportExcel(rows, Object.keys(rows[0]), "特殊规格保供明细.xlsx", "特殊规格保供明细");
+});
 document.getElementById("solve").addEventListener("click", solve);
+const dashboard = document.getElementById("dashboard");
+dashboard.addEventListener("input", updateForecastPercent);
+dashboard.addEventListener("focusout", updateForecastPercent);
 document.getElementById("saveBaseConfig").addEventListener("click", () => saveConditionConfig("base"));
 document.getElementById("saveRuleConfig").addEventListener("click", () => saveConditionConfig("rules"));
 document.getElementById("toggleSidebar").addEventListener("click", () => {
@@ -2036,12 +2302,19 @@ document.getElementById("toggleDashboard").addEventListener("click", () => {
 });
 document.getElementById("exportPlan").addEventListener("click", () => exportExcel(lastResult.plan || [], PLAN_HEADERS, "内贸排产初始方案.xlsx", "内贸排产初始方案"));
 document.getElementById("exportAdjustment").addEventListener("click", () => exportExcel(adjustmentPlan || [], PLAN_HEADERS, "\u5185\u8d38\u6392\u4ea7\u8c03\u6574\u65b9\u6848.xlsx", "\u5185\u8d38\u6392\u4ea7\u8c03\u6574\u65b9\u6848"));
+document.getElementById("undoFactoryDetail").addEventListener("click", undoFactoryEdit);
+document.getElementById("exportProductionAdjustment").addEventListener("click", () => {
+  const headers = schemas.production_adjustment.columns.map(([, label]) => label);
+  exportExcel(productionAdjustmentExportRows(), headers, "\u4ea7\u9700\u5e73\u8861\u5de5\u4f5c\u53f0.xlsx", "\u4ea7\u9700\u5e73\u8861\u5de5\u4f5c\u53f0");
+});
 document.getElementById("redistributeFactoryDetail").addEventListener("click", () => {
+  const factoryBefore = factoryEditSnapshot();
   lengthAllocationOverrides.clear();
   recalcProductionDemandPlan();
   syncAdjustmentPlanFromFactoryDetail();
-  renderEditableTable("production_adjustment");
+  renderFactoryTablePreservingScroll();
   renderAdjustmentPlan();
+  recordFactoryUndo(factoryBefore);
   setStatus("已按客户需求长度比例重新分配厂部轧制明细");
 });
 window.addEventListener("resize", syncStickyOffsets);

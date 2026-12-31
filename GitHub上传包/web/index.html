@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>&#26092;&#24230;&#20869;&#36152;&#25490;&#20135;&#20248;&#21270;</title>
-    <link rel="stylesheet" href="/styles.css?v=20260923-execution-split" />
-  <link rel="stylesheet" href="/production_resource_check.css?v=20260920-resource-check">
+    <link rel="stylesheet" href="/styles.css?v=forecast-percent-1" />
+  <link rel="stylesheet" href="/production_resource_check.css?v=workbench-capacity-1">
   <link rel="stylesheet" href="/customer_demand_sticky.css?v=20260921-sticky-five-columns-contained">
 </head>
   <body>
@@ -38,6 +38,7 @@
         <button data-tab="initialPlan" title="&#26368;&#20248;&#26041;&#26696;" aria-label="&#26368;&#20248;&#26041;&#26696;"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m7 16 4-5 4 3 5-7"/></svg><span class="nav-label">&#26368;&#20248;&#26041;&#26696;</span></button>
         <button data-tab="productionPlan" title="&#20135;&#38656;&#24179;&#34913;" aria-label="&#20135;&#38656;&#24179;&#34913;"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m16 16 3-8 3 8a5 5 0 0 1-6 0"/><path d="m2 16 3-8 3 8a5 5 0 0 1-6 0"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h18"/></svg><span class="nav-label">&#20135;&#38656;&#24179;&#34913;</span></button>
         <button data-tab="adjustedPlan" title="&#25191;&#34892;&#26041;&#26696;" aria-label="&#25191;&#34892;&#26041;&#26696;"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span class="nav-label">&#25191;&#34892;&#26041;&#26696;</span></button>
+        <button data-tab="outputReview" title="产量复盘" aria-label="产量复盘"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16M9 17V9M14 17V5M19 17v-3"/></svg><span class="nav-label">产量复盘</span></button>
       </nav>
 
       <section id="conditions" class="tab-panel active">
@@ -79,6 +80,19 @@
                 <div class="panel-actions"><button data-import="demands" type="button">&#23548;&#20837;Excel</button><button data-clear="demands" type="button">&#28165;&#38500;</button><button data-add="demands" type="button">&#26032;&#22686;</button></div>
               </div>
               <div class="panel-body"><div id="demands"></div></div>
+            </div>
+            <div class="panel collapsed">
+              <div class="panel-head">
+                <button class="panel-toggle" data-toggle-panel type="button">特殊规格保供需求</button>
+                <div class="panel-actions">
+                  <span id="specialTotal"></span>
+                  <button id="specialTemplate" type="button">下载模板</button>
+                  <button data-import="specials" type="button">导入Excel</button>
+                  <button data-clear="specials" type="button">清除</button>
+                  <button data-add="specials" type="button">新增</button>
+                </div>
+              </div>
+              <div class="panel-body"><div id="specials"></div></div>
             </div>
             <div class="panel">
               <div class="panel-head">
@@ -215,10 +229,17 @@
               </div>
               <div class="panel-body"><p class="help-text">&#20844;&#24335;&#21015;&#20250;&#33258;&#21160;&#35745;&#31639;&#65306;&#23458;&#25143;&#39044;&#25253;&#24635;&#37327;&#12289;&#21512;&#35745;(&#21327;&#35758;&#23458;&#25143;)&#12289;&#38656;&#27714;&#24635;&#37327;&#12290;</p><div id="productionCustomerDemand"></div></div>
             </div>
-            <div class="panel production-plan-panel">
+            <div class="panel production-plan-panel" id="specialLocked" hidden>
+              <div class="panel-head">
+                <button class="panel-toggle" data-toggle-panel type="button">特殊规格保供明细（已锁定）</button>
+                <div class="panel-actions"><span id="lockedTotal"></span><button id="exportSpecial" type="button">导出Excel</button></div>
+              </div>
+              <div class="panel-body" id="specialDetails"></div>
+            </div>
+            <div class="panel production-plan-panel production-workbench-panel">
               <div class="panel-head">
                 <button class="panel-toggle" data-toggle-panel type="button">&#20135;&#38656;&#24179;&#34913;&#24037;&#20316;&#21488;</button>
-                <div class="panel-actions"><button id="redistributeFactoryDetail" type="button">&#25353;&#23458;&#25143;&#38656;&#27714;&#27604;&#20363;&#37325;&#26032;&#20998;&#37197;</button><button data-import="production_adjustment" type="button">&#23548;&#20837;Excel</button><button data-clear="production_adjustment" type="button">&#28165;&#38500;</button><button data-add="production_adjustment" type="button">&#26032;&#22686;</button></div>
+                <div class="panel-actions"><button id="redistributeFactoryDetail" type="button">&#25353;&#23458;&#25143;&#38656;&#27714;&#27604;&#20363;&#37325;&#26032;&#20998;&#37197;</button><button id="undoFactoryDetail" class="workbench-undo" type="button" title="&#25764;&#38144;&#19978;&#19968;&#27493;" aria-label="&#25764;&#38144;&#19978;&#19968;&#27493;" disabled>&#8630;</button><button data-clear="production_adjustment" type="button">&#28165;&#38500;</button><button id="exportProductionAdjustment" type="button">&#23548;&#20986;Excel</button></div>
               </div>
               <div class="panel-body"><p class="help-text">&#21378;&#37096;&#36711;&#21046;&#26126;&#32454;&#21021;&#22987;&#25353;&#23458;&#25143;&#38656;&#27714;&#38271;&#24230;&#27604;&#20363;&#20998;&#37197;&#65292;&#21487;&#25163;&#24037;&#20462;&#25913;&#65307;&#40736;&#26631;&#20572;&#30041;&#22312;&#20851;&#38190;&#25351;&#26631;&#19978;&#21487;&#26597;&#30475;&#20844;&#24335;&#12290;</p><div id="productionAdjustment"></div></div>
             </div>
@@ -226,12 +247,40 @@
         </div>
       </section>
 
+      <section id="outputReview" class="tab-panel">
+        <div class="review-toolbar">
+          <label>旬度 <select id="reviewPeriod" aria-label="复盘旬度"></select></label>
+          <span id="reviewStatus" role="status"></span>
+          <div class="panel-actions">
+            <a href="/actual_output_template.xlsx" download="实际产量导入模板.xlsx">下载模板</a>
+            <input type="file" id="actualOutputFile" accept=".xlsx" hidden>
+            <button type="button" id="importActualOutput" class="primary">导入实际产量</button>
+            <button type="button" id="clearActualOutput" title="仅清除所选旬度的实际产量">清除本旬</button>
+          </div>
+        </div>
+        <div id="reviewError" role="alert" hidden></div>
+        <div class="panel">
+          <div class="panel-head">
+            <button class="panel-toggle" data-toggle-panel type="button">牌号产量对比</button>
+            <button type="button" id="exportGradeOutput">导出Excel</button>
+          </div>
+          <div class="panel-body" id="reviewGrades"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <button class="panel-toggle" data-toggle-panel type="button">规格产量明细</button>
+            <button type="button" id="exportSpecOutput">导出Excel</button>
+          </div>
+          <div class="panel-body" id="reviewSpecs"></div>
+        </div>
+      </section>
     </main>
 
     <input id="excelImport" class="hidden" type="file" accept=".xlsx,.xlsm" />
-  <script src="/app.js?v=20260923-execution-split-2"></script>
+  <script src="/app.js?v=forecast-percent-1"></script>
+  <script src="/output_review.js?v=output-review-1"></script>
   <script src="/dashboard_wan.js?v=20260920-cashflow-wan-integer"></script>
-  <script src="/production_resource_check.js?v=20260921-adjustment-actions-cleanup"></script>
+  <script src="/production_resource_check.js?v=special-orders-1"></script>
 </body>
 </html>
 

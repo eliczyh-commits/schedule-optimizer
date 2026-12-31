@@ -40,7 +40,7 @@ body {
   padding-top: var(--fixed-header-h);
   min-width: 0;
   max-width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
   background:
     linear-gradient(180deg, #eef3f4 0, var(--bg) 260px),
     var(--bg);
@@ -240,6 +240,35 @@ main {
 .kpi-card em { display: inline-block; margin: 3px 0 0 8px; color: var(--faint); font-style: normal; font-size: 11px; }
 .kpi-card-strong { background: transparent; }
 .kpi-card-strong strong { color: var(--accent-strong); }
+.forecast-percent {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  vertical-align: middle;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.forecast-percent input {
+  width: 66px;
+  height: 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--panel-soft);
+  color: var(--accent-strong);
+  font: 600 13px "Segoe UI", sans-serif;
+  text-align: right;
+  padding: 0 5px;
+}
+.forecast-percent input:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+.forecast-percent input:invalid { border-color: var(--danger); }
+@media (min-width: 901px) and (max-width: 1199px) {
+  .dashboard-row:has(.forecast-percent) { grid-template-columns: 78px minmax(210px, 1fr) repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .kpi-card:has(.forecast-percent) { grid-column: 1 / -1; }
+}
 
 .tabs {
   position: fixed;
@@ -318,6 +347,45 @@ body.sidebar-collapsed .tabs button[data-tab] { justify-content: center; padding
 body.sidebar-collapsed .nav-icon { width: 21px; height: 21px; flex-basis: 21px; }
 .tab-panel { display: none; }
 .tab-panel.active { display: block; }
+#outputReview.active { display: grid; gap: 16px; }
+.review-toolbar, .review-toolbar label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.review-toolbar label { font-weight: 700; }
+#reviewPeriod {
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  background: white;
+  color: var(--text);
+}
+#reviewStatus { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.review-toolbar .panel-actions { margin-left: auto; }
+.review-toolbar a { color: var(--accent); margin-right: 6px; font-size: 13px; }
+#reviewError { color: #a42a22; background: #fff1ee; padding: 10px 14px; overflow-wrap: anywhere; }
+#outputReview table { min-width: 480px; font-variant-numeric: tabular-nums; }
+#reviewSpecs table { min-width: 800px; }
+#outputReview :is(td, th) { text-align: right; padding: 9px 16px; }
+#outputReview tr > :first-child, #reviewSpecs tr > :nth-child(2):not(tfoot td),
+#reviewSpecs .review-note { text-align: left; }
+#outputReview th { white-space: nowrap; }
+#outputReview .review-subtotal { background: #f0f5f5; font-weight: 700; }
+#outputReview .review-negative { color: #b62e25; font-weight: 700; }
+#outputReview .review-positive { color: #08694f; font-weight: 700; }
+#outputReview .review-note { color: #995013; font-size: 12px; }
+#outputReview .review-group { background: #f2f8f6; font-weight: 700; }
+#reviewSpecs .table-wrap { max-height: clamp(240px, calc(100dvh - var(--fixed-header-h) - 118px), 720px); }
+#outputReview button:disabled { opacity: .55; cursor: not-allowed; }
+body:has(#outputReview.active) .kpi-card-strong strong { color: var(--text); }
+body:has(#outputReview.active) .kpi-card-strong.negative strong { color: #b62e25; }
+@media (max-width: 900px) {
+  #outputReview .panel-head { flex-direction: row; align-items: center; flex-wrap: wrap; }
+  #outputReview :is(td, th) { padding-inline: 10px; }
+}
 
 .grid { display: grid; gap: 16px; }
 .grid.two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
@@ -479,6 +547,22 @@ body.sidebar-collapsed .nav-icon { width: 21px; height: 21px; flex-basis: 21px; 
   padding: 12px 14px;
   border-bottom: 1px solid var(--line);
   background: linear-gradient(180deg, #ffffff 0%, #f7faf9 100%);
+}
+
+.production-workbench-panel { overflow: visible; }
+.production-workbench-panel > .panel-head {
+  position: sticky;
+  top: var(--fixed-header-h);
+  z-index: 7;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: #f8fbfa;
+}
+.workbench-undo {
+  width: 36px;
+  min-width: 36px;
+  padding: 0;
+  font-size: 22px;
+  line-height: 1;
 }
 
 .panel-body { padding: 14px; }

@@ -4,7 +4,7 @@ import argparse
 import math
 import sys
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -383,7 +383,8 @@ def compute_foreign_days(foreign: list[ForeignRow], efficiency: dict[tuple[str, 
 
 
 def eligible_lines(grade: str, spec: int, efficiency: dict[tuple[str, str, int], float]) -> list[str]:
-    return sorted({line for line, g, s in efficiency if g == grade and s == spec})
+    return sorted(line for (line, g, s), daily in efficiency.items()
+                  if line and g == grade and s == spec and daily > 0 and math.isfinite(daily))
 
 
 
@@ -471,7 +472,7 @@ def diagnose_relaxed_conflicts(
             for line in eligible_lines(grade, spec, efficiency):
                 add_var(grade, spec, line)
 
-    four_vars = [var for (grade, _spec, _line), var in variables.items() if grade in FOUR_HUNDRED_GRADES]
+    four_vars = [var for (grade, spec, _line), var in variables.items() if grade in FOUR_HUNDRED_GRADES and spec in ratio_specs]
     four_short = add_slack(cn("400\u5146\u5e15\u8d44\u6e90"), period, cn("\u5173\u952e\u539f\u56e0"), cn("400\u5146\u5e15\u8d44\u6e90\u81f3\u5c11\u6709 {value} \u5428\u65e0\u6cd5\u6392\u5165\u73b0\u6709\u4ea7\u7ebf/\u6bd4\u4f8b\u7ec4\u5408\u3002"), 1500)
     four_over = add_slack(cn("400\u5146\u5e15\u8d44\u6e90"), period, cn("\u5173\u952e\u539f\u56e0"), cn("400\u5146\u5e15\u8d44\u6e90\u9700\u8981\u5141\u8bb8\u8d85\u6392 {value} \u5428\u624d\u53ef\u6ee1\u8db3\u5176\u4ed6\u7ea6\u675f\u3002"), 1500)
     problem += pulp.lpSum(four_vars) + four_short / UNIT_TONS - four_over / UNIT_TONS == four_units
@@ -489,7 +490,7 @@ def diagnose_relaxed_conflicts(
         problem += pulp.lpSum(spec_vars) + lower_slack / UNIT_TONS >= min_units
         problem += pulp.lpSum(spec_vars) - upper_slack / UNIT_TONS <= max_units
         for grade in sorted(FOUR_HUNDRED_GRADES):
-            grade_vars = [var for (var_grade, _spec, _line), var in variables.items() if var_grade == grade]
+            grade_vars = [var for (var_grade, spec, _line), var in variables.items() if var_grade == grade and spec in ratio_specs]
             grade_spec_vars = [var for (var_grade, spec, _line), var in variables.items() if var_grade == grade and spec == ratio.spec]
             grade_lower_slack = add_slack(cn("400牌号内规格比例下限"), f"{grade}-{ratio.spec}", cn("关键原因"), f"{grade} " + cn("该规格在本牌号内下限要求偏高，至少缺 {value} 吨才能达到下限。"), 1000)
             grade_upper_slack = add_slack(cn("400牌号内规格比例上限"), f"{grade}-{ratio.spec}", cn("关键原因"), f"{grade} " + cn("该规格在本牌号内上限偏紧，至少需要放宽 {value} 吨才排得下。"), 1000)
@@ -504,7 +505,7 @@ def diagnose_relaxed_conflicts(
         upper = ratio_percent_to_fraction(float(raw_upper))
         if not 0 <= lower <= upper <= 1:
             continue
-        grade_vars = [var for (var_grade, _spec, _line), var in variables.items() if var_grade == grade]
+        grade_vars = [var for (var_grade, spec, _line), var in variables.items() if var_grade == grade and spec in ratio_specs]
         lower_slack = add_slack(cn("400\u724c\u53f7\u6bd4\u4f8b\u4e0b\u9650"), grade, cn("\u5173\u952e\u539f\u56e0"), f"{grade} " + cn("\u6574\u4f53\u4e0b\u9650\u8981\u6c42\u504f\u9ad8\uff0c\u81f3\u5c11\u7f3a {value} \u5428\u624d\u80fd\u8fbe\u5230 400\u5146\u5e15\u603b\u91cf\u4e2d\u7684\u724c\u53f7\u6bd4\u4f8b\u4e0b\u9650\u3002"), 1000)
         upper_slack = add_slack(cn("400\u724c\u53f7\u6bd4\u4f8b\u4e0a\u9650"), grade, cn("\u5173\u952e\u539f\u56e0"), f"{grade} " + cn("\u6574\u4f53\u4e0a\u9650\u504f\u7d27\uff0c\u81f3\u5c11\u9700\u8981\u653e\u5bbd {value} \u5428\u624d\u6392\u5f97\u4e0b\u3002"), 1000)
         problem += pulp.lpSum(grade_vars) + lower_slack / UNIT_TONS >= lower * pulp.lpSum(four_vars)
@@ -551,6 +552,11 @@ def diagnose_period_input(
 ) -> list[dict[str, Any]]:
     period = resource.period
     diagnostics: list[dict[str, Any]] = []
+    special_tons = sum(d.tons for d in demands if d.period == period and d.grade in FOUR_HUNDRED_GRADES)
+    if special_tons:
+        resource = replace(resource, four_hundred=max(0, resource.four_hundred - special_tons))
+        diagnostics.append(diag_item("特殊规格保供", period, "已预留", f"保供 {special_tons:g} 吨，常规400兆帕可用 {resource.four_hundred:g} 吨"))
+    efficiency = {k: v for k, v in efficiency.items() if calendar.get((period, k[0]), 0) > 0}
     period_lines = sorted({line for p, line in calendar if p == period})
     available_by_line: dict[str, float] = {}
 
@@ -658,7 +664,19 @@ def solve_period(
     if not tons_equal(total_domestic, resource.domestic):
         raise ModelInputError(f"{period} 内贸分项合计 {total_domestic} 吨，与内贸资源量 {resource.domestic} 吨不一致")
 
-    four_schedulable_tons = resource.four_hundred
+    # Fixed 400 MPa orders consume capacity, but do not enter the regular mix.
+    special = {(d.grade, d.spec): d.tons for d in demand_for_period if d.grade in FOUR_HUNDRED_GRADES}
+    special_tons = sum(special.values())
+    four_schedulable_tons = resource.four_hundred - special_tons
+    if four_schedulable_tons < -1e-7:
+        raise ModelInputError(f"{period} 特殊规格保供 {special_tons:g} 吨，超过400兆帕资源 {resource.four_hundred:g} 吨")
+    four_schedulable_tons = max(0, four_schedulable_tons)
+    if any(spec == rule.spec for _, spec in special for rule in ratios):
+        raise ModelInputError(f"{period} 特殊规格与常规规格约束重复，请核对规格")
+    if special and not four_schedulable_tons:
+        ratios = []
+        grade_ratios = {}
+    efficiency = {k: v for k, v in efficiency.items() if calendar.get((period, k[0]), 0) > 0}
 
     model = pulp.LpProblem(f"domestic_schedule_{period}", pulp.LpMaximize)
     variables: dict[tuple[str, int, str], pulp.LpVariable] = {}
@@ -682,7 +700,7 @@ def solve_period(
     for demand in demand_for_period:
         lines = eligible_lines(demand.grade, demand.spec, efficiency)
         if not lines:
-            raise ModelInputError(f"{period} 需求无可排产线：牌号={demand.grade}，规格={demand.spec}")
+            raise ModelInputError(f"{period} 保供 {demand.grade} 规格 {demand.spec} 无可排产线，请检查产线生产效率中的日产量和本旬生产日历")
         demand_keys = [(demand.grade, demand.spec, line) for line in lines]
         for key in demand_keys:
             add_var(*key)
@@ -699,7 +717,7 @@ def solve_period(
             for line in lines:
                 add_var(grade, spec, line)
 
-    four_keys = [key for key in variables if key[0] in FOUR_HUNDRED_GRADES]
+    four_keys = [key for key in variables if key[0] in FOUR_HUNDRED_GRADES and key[:2] not in special]
     four_terms = [tons_expr(key) for key in four_keys]
     model += pulp.lpSum(four_terms) == four_schedulable_tons
 
@@ -721,7 +739,7 @@ def solve_period(
             grade_spec_keys = [key for key in grade_keys if key[1] == ratio.spec]
             grade_terms = [tons_expr(key) for key in grade_keys]
             grade_spec_terms = [tons_expr(key) for key in grade_spec_keys]
-            if not grade_spec_terms and lower > 0:
+            if not grade_spec_terms and lower > 0 and four_schedulable_tons > 0:
                 raise ModelInputError(f"{period} {grade} {ratio.spec}规格没有可排产线，无法满足该规格在{grade}牌号内的比例下限")
             model += pulp.lpSum(grade_spec_terms) >= lower * pulp.lpSum(grade_terms)
             model += pulp.lpSum(grade_spec_terms) <= upper * pulp.lpSum(grade_terms)
@@ -777,11 +795,20 @@ def solve_period(
     plan = []
     for key, var in sorted(variables.items(), key=lambda item: (item[0][0], item[0][1], item[0][2])):
         grade, spec, line = key
-        value = round((var.value() or 0) * variable_units[key], 4)
+        value = round((var.value() or 0) * variable_units[key], 6 if key[:2] in special else 4)
         if value > 1e-7:
             plan.append({"旬度": period, "牌号": grade, "规格": spec, "吨位": value, "生产条线": line})
 
     checks = []
+    for (grade, spec), target in special.items():
+        allocated = [r for r in plan if r["牌号"] == grade and r["规格"] == spec]
+        if not allocated:
+            raise ModelInputError(f"{period} {grade} 规格 {spec} 未排入特殊保供")
+        # Reconcile solver output precision on the largest line, not per length.
+        largest = max(allocated, key=lambda r: r["吨位"])
+        largest["吨位"] = round(target - sum(r["吨位"] for r in allocated if r is not largest), 6)
+        checks.append({"校验项": "特殊规格保供", "旬度": period, "产线": "", "结果": "通过",
+                       "数值": target, "说明": f"{grade} 规格 {spec}，固定保供 {target:g} 吨"})
     used_days = defaultdict(float)
     for row in plan:
         used_days[row["生产条线"]] += row["吨位"] / efficiency[(row["生产条线"], row["牌号"], row["规格"])]
@@ -791,13 +818,16 @@ def solve_period(
         total = foreign + domestic
         capacity = calendar[(period, line)]
         within_capacity = total <= capacity or total - capacity < DAY_DISPLAY_TOLERANCE
-        checks.append({"校验项": "产线生产天数", "旬度": period, "产线": line, "结果": "通过" if within_capacity else "超限", "数值": round(total, 2), "说明": f"可用{capacity:.2f}天，外贸{foreign:.2f}天，内贸{domestic:.2f}天"})
+        checks.append({"校验项": "产线生产天数", "旬度": period, "产线": line, "结果": "通过" if within_capacity else "超限", "数值": round(total, 2), "说明": f"日历生产{capacity:.2f}天，外贸占用{foreign:.2f}天，内贸占用{domestic:.2f}天"})
 
     by_grade = defaultdict(float)
     by_spec = defaultdict(float)
     by_grade_spec = defaultdict(float)
     total_cash = 0.0
     for row in plan:
+        if (row["牌号"], row["规格"]) in special:
+            total_cash += row["吨位"] * cashflow[(row["牌号"], row["规格"])]
+            continue
         by_grade[row["牌号"]] += row["吨位"]
         if row["牌号"] in FOUR_HUNDRED_GRADES:
             by_spec[row["规格"]] += row["吨位"]
@@ -809,7 +839,7 @@ def solve_period(
         [
             {"校验项": "HRB500E需求", "旬度": period, "产线": "", "结果": "通过", "数值": by_grade["HRB500E"], "说明": f"保供量{resource.hrb500e}吨"},
             {"校验项": "600兆帕需求", "旬度": period, "产线": "", "结果": "通过", "数值": by_grade["T63E/E/G"] + by_grade["T63/E/G"], "说明": f"保供量{resource.six_hundred}吨"},
-            {"校验项": "400兆帕资源", "旬度": period, "产线": "", "结果": "通过", "数值": four_total, "说明": f"资源量{resource.four_hundred}吨；连续吨位排产，资源已排满"},
+            {"校验项": "400兆帕资源", "旬度": period, "产线": "", "结果": "通过", "数值": four_total + special_tons, "说明": f"常规 {four_total:g} 吨，特殊保供 {special_tons:g} 吨；比例仅按常规量计算"},
             {"校验项": "400兆帕总现金流", "旬度": period, "产线": "", "结果": "通过", "数值": round(total_cash, 4), "说明": ""},
         ]
     )
